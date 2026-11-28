@@ -501,13 +501,55 @@ const closeModal = () => {
   emit('close')
 }
 
+const isUnchangedSecret = (value?: string | null) =>
+  !value || value.trim() === '' || value === 'REDACTED'
+
+const endpointsMatch = (left?: string | null, right?: string | null) => {
+  const parse = (value?: string | null) => {
+    const raw = (value ?? '').trim()
+    if (!raw) return null
+    try {
+      return new URL(raw)
+    } catch {
+      return null
+    }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (!a || !b) {
+    return (left ?? '').trim().replace(/\/+$/, '') === (right ?? '').trim().replace(/\/+$/, '')
+  }
+  return (
+    a.protocol.toLowerCase() === b.protocol.toLowerCase() &&
+    a.hostname.toLowerCase() === b.hostname.toLowerCase() &&
+    a.port === b.port &&
+    a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')
+  )
+}
+
 const testConnection = async () => {
   testing.value = true
   try {
     const payload = buildIndexerPayload()
-    // If API key is empty and editing an existing indexer, include the ID so server merges the saved API key
-    if (!payload.apiKey && props.editingIndexer?.id) {
-      ;(payload as unknown as { id?: number }).id = props.editingIndexer.id
+    // Redacted/empty secrets are placeholders: never send "REDACTED" to the indexer.
+    // Include id so TestDraft can merge the stored API key / mam_id.
+    if (isUnchangedSecret(payload.apiKey)) {
+      payload.apiKey = ''
+    }
+    const editing = props.editingIndexer
+    const sameEndpoint =
+      !!editing &&
+      endpointsMatch(payload.url, editing.url) &&
+      (payload.implementation || '').trim().toLowerCase() ===
+        (editing.implementation || '').trim().toLowerCase()
+    const needsStoredApiKey =
+      isUnchangedSecret(formData.value.apiKey) &&
+      payload.implementation !== 'MyAnonamouse' &&
+      payload.implementation !== 'InternetArchive'
+    const needsStoredMamId =
+      payload.implementation === 'MyAnonamouse' && isUnchangedSecret(mamId.value)
+    if (editing?.id && sameEndpoint && (needsStoredApiKey || needsStoredMamId)) {
+      ;(payload as unknown as { id?: number }).id = editing.id
     }
     const result = await apiTestIndexerDraft(payload)
     if (result.success) {
@@ -571,6 +613,8 @@ const handleSubmit = async () => {
     saving.value = false
   }
 }
+
+defineExpose({ testConnection })
 </script>
 
 <style scoped>

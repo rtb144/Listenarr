@@ -148,13 +148,17 @@ namespace Listenarr.Tests.Common
                 provider.GetRequiredService<IMemoryCache>());
         }
 
-        public static IndexersController CreateIndexersController(ServiceProvider provider, HttpMessageHandler handler)
+        public static IndexersController CreateIndexersController(
+            ServiceProvider provider,
+            HttpMessageHandler handler,
+            IndexerTestWorkflow? indexerTestWorkflow = null)
         {
             return new IndexersController(
                 provider.GetRequiredService<IIndexerRepository>(),
                 provider.GetRequiredService<ILogger<IndexersController>>(),
                 new HttpClient(handler),
-                provider.GetRequiredService<IConfigurationService>());
+                provider.GetRequiredService<IConfigurationService>(),
+                indexerTestWorkflow);
         }
     }
 }

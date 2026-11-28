@@ -45,7 +45,7 @@ namespace Listenarr.Api.Features.Indexers
 
                 if (isNewznabStyle)
                 {
-                    if (string.IsNullOrWhiteSpace(indexer.ApiKey))
+                    if (ApiResponseRedactor.IsUnchangedSecret(indexer.ApiKey))
                     {
                         await SaveTestResultAsync(indexer, persist, false, "API key is required for Newznab/Torznab indexers");
                         return IndexerTestWorkflowResult.Failure("API key is required for Newznab/Torznab indexers");
@@ -72,7 +72,8 @@ namespace Listenarr.Api.Features.Indexers
                 {
                     var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
                     retryRequest.Headers.UserAgent.ParseAdd(userAgent);
-                    if (!string.IsNullOrEmpty(indexer.ApiKey))
+                    if (!string.IsNullOrEmpty(indexer.ApiKey)
+                        && !ApiResponseRedactor.IsRedactedSentinel(indexer.ApiKey))
                     {
                         retryRequest.Headers.Add("X-Api-Key", indexer.ApiKey);
                     }
@@ -217,7 +218,7 @@ namespace Listenarr.Api.Features.Indexers
         public async Task<IndexerTestWorkflowResult> TestMyAnonamouseAsync(Indexer indexer, bool persist)
         {
             var mamId = MyAnonamouseHelper.TryGetMamId(indexer.AdditionalSettings);
-            if (string.IsNullOrWhiteSpace(mamId))
+            if (ApiResponseRedactor.IsUnchangedSecret(mamId))
             {
                 const string error = "MAM ID is required for MyAnonamouse";
                 await SaveTestResultAsync(indexer, persist, false, error);
