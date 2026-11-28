@@ -276,6 +276,14 @@ namespace Listenarr.Api.Features.Indexers
                 return NotFound(new { message = "Indexer not found" });
             }
 
+            if (IndexerUpdateSecretGuard.TryRejectRedactedSecretOnDestinationChange(
+                    existing,
+                    indexer,
+                    out var secretReentryMessage))
+            {
+                return BadRequest(new { message = secretReentryMessage });
+            }
+
             // Update properties
             existing.Name = indexer.Name;
             existing.Type = indexer.Type;

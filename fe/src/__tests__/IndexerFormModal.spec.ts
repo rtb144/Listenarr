@@ -19,7 +19,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import IndexerFormModal from '@/components/settings/IndexerFormModal.vue'
-import { testIndexerDraft } from '@/services/api'
+import { testIndexerDraft, updateIndexer } from '@/services/api'
+import { useToast } from '@/services/toastService'
 
 vi.mock('@/services/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/api')>()
@@ -38,6 +39,8 @@ vi.mock('@/services/api', async (importOriginal) => {
 describe('IndexerFormModal', () => {
   beforeEach(() => {
     vi.mocked(testIndexerDraft).mockClear()
+    vi.mocked(updateIndexer).mockReset()
+    useToast().toasts.splice(0)
   })
 
   it('renders API key input as PasswordInput for Newznab/Torznab', async () => {
@@ -259,6 +262,97 @@ describe('IndexerFormModal', () => {
     }
     expect(payload.id).toBeUndefined()
     expect(payload.url).toBe('https://indexer.example.test/trusted')
+    wrapper.unmount()
+  })
+
+  it('clears the REDACTED API key and prompts re-entry when the URL changes', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+
+    const pwdComp = wrapper.findComponent({ name: 'PasswordInput' })
+    expect(pwdComp.props('modelValue')).toBe('')
+    expect(wrapper.find('[data-testid="secret-reentry-hint"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('surfaces the indexer update validation error when the API rejects REDACTED on a URL change', async () => {
+    vi.mocked(updateIndexer).mockRejectedValue({
+      message: 'API error: 400',
+      body: JSON.stringify({
+        message:
+          'Re-enter the API key. The indexer URL or implementation changed, so the stored key cannot be kept.',
+      }),
+    })
+
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await (wrapper.vm as unknown as { handleSubmit: () => Promise<void> }).handleSubmit()
+    await wrapper.vm.$nextTick()
+
+    expect(updateIndexer).toHaveBeenCalled()
+    expect(useToast().toasts.some((toast) => toast.message.includes('Re-enter the API key'))).toBe(
+      true,
+    )
     wrapper.unmount()
   })
 })

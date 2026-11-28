@@ -82,6 +82,10 @@
                 :placeholder="'https://indexer.example.com'"
               />
             </FormRow>
+            <p v-if="secretReentryRequired" class="info-text" data-testid="secret-reentry-hint">
+              The URL or implementation changed. Re-enter the API key or mam_id; the stored secret
+              will not be sent to the new endpoint.
+            </p>
 
             <!-- MyAnonamouse Authentication & Options -->
             <div v-if="formData.implementation === 'MyAnonamouse'" class="form-section">
@@ -290,7 +294,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Modal, ModalHeader, ModalFooter, ModalBody, ModalForm } from '@/components/feedback'
 import PasswordInput from '@/components/form/PasswordInput.vue'
 import Checkbox from '@/components/form/Checkbox.vue'
@@ -504,6 +508,26 @@ const closeModal = () => {
 const isUnchangedSecret = (value?: string | null) =>
   !value || value.trim() === '' || value === 'REDACTED'
 
+const parseApiErrorMessage = (error: unknown, fallback: string) => {
+  const err = error as { body?: unknown; message?: string }
+  if (err?.body) {
+    try {
+      const errorData =
+        typeof err.body === 'string' ? JSON.parse(err.body) : (err.body as Record<string, unknown>)
+      return (
+        (errorData as { message?: string; error?: string }).message ||
+        (errorData as { message?: string; error?: string }).error ||
+        fallback
+      )
+    } catch {
+      if (typeof err.body === 'string' && err.body.length > 0) {
+        return err.body
+      }
+    }
+  }
+  return err?.message || fallback
+}
+
 const endpointsMatch = (left?: string | null, right?: string | null) => {
   const parse = (value?: string | null) => {
     const raw = (value ?? '').trim()
@@ -526,6 +550,29 @@ const endpointsMatch = (left?: string | null, right?: string | null) => {
     a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')
   )
 }
+
+const secretReentryRequired = computed(() => {
+  const editing = props.editingIndexer
+  if (!editing) return false
+  return (
+    !endpointsMatch(formData.value.url, editing.url) ||
+    (formData.value.implementation ?? '').trim().toLowerCase() !==
+      (editing.implementation ?? '').trim().toLowerCase()
+  )
+})
+
+watch(
+  () => [formData.value.url, formData.value.implementation] as const,
+  () => {
+    if (!secretReentryRequired.value) return
+    if (formData.value.apiKey === 'REDACTED') {
+      formData.value.apiKey = ''
+    }
+    if (mamId.value === 'REDACTED') {
+      mamId.value = ''
+    }
+  },
+)
 
 const testConnection = async () => {
   testing.value = true
@@ -559,31 +606,7 @@ const testConnection = async () => {
     }
   } catch (error: unknown) {
     console.error('Failed to test indexer:', error)
-
-    // Try to parse error response body for detailed message
-    let errorMessage = 'Failed to test indexer connection'
-    const err = error as { body?: unknown; message?: string }
-    if (err?.body) {
-      try {
-        const errorData =
-          typeof err.body === 'string'
-            ? JSON.parse(err.body)
-            : (err.body as Record<string, unknown>)
-        errorMessage =
-          (errorData as { message?: string; error?: string }).message ||
-          (errorData as { message?: string; error?: string }).error ||
-          errorMessage
-      } catch {
-        // If body isn't JSON, use it as-is if it's a string
-        if (typeof err.body === 'string' && err.body.length > 0) {
-          errorMessage = err.body
-        }
-      }
-    } else if (err?.message) {
-      errorMessage = err.message
-    }
-
-    toast.error('Test failed', errorMessage)
+    toast.error('Test failed', parseApiErrorMessage(error, 'Failed to test indexer connection'))
   } finally {
     testing.value = false
   }
@@ -608,13 +631,13 @@ const handleSubmit = async () => {
     closeModal()
   } catch (error) {
     console.error('Failed to save indexer:', error)
-    toast.error('Save failed', 'Failed to save indexer')
+    toast.error('Save failed', parseApiErrorMessage(error, 'Failed to save indexer'))
   } finally {
     saving.value = false
   }
 }
 
-defineExpose({ testConnection })
+defineExpose({ testConnection, handleSubmit })
 </script>
 
 <style scoped>
