@@ -37,6 +37,37 @@ namespace Listenarr.Api.Features.Prowlarr
             return builder.Uri.ToString().TrimEnd('/');
         }
 
+        public static string ResolveIndexerApiBaseUrl(string typedBaseUrl, Uri? finalUri)
+        {
+            if (finalUri != null && TryGetBaseUrlFromIndexerApiUri(finalUri, out var discovered))
+            {
+                return discovered;
+            }
+
+            return typedBaseUrl.TrimEnd('/');
+        }
+
+        public static bool TryGetBaseUrlFromIndexerApiUri(Uri uri, out string baseUrl)
+        {
+            baseUrl = string.Empty;
+            var path = uri.AbsolutePath.TrimEnd('/');
+            const string suffix = "/api/v1/indexer";
+            if (!path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var rootPath = path[..^suffix.Length];
+            var builder = new UriBuilder(uri)
+            {
+                Path = rootPath,
+                Query = string.Empty,
+                Fragment = string.Empty
+            };
+            baseUrl = builder.Uri.ToString().TrimEnd('/');
+            return true;
+        }
+
         public static string BuildProxyUrl(string baseUrl, int indexerId)
         {
             var root = baseUrl.TrimEnd('/');

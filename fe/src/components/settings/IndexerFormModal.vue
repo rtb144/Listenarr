@@ -501,12 +501,22 @@ const closeModal = () => {
   emit('close')
 }
 
+const isUnchangedSecret = (value?: string | null) =>
+  !value || value.trim() === '' || value === 'REDACTED'
+
 const testConnection = async () => {
   testing.value = true
   try {
     const payload = buildIndexerPayload()
-    // If API key is empty and editing an existing indexer, include the ID so server merges the saved API key
-    if (!payload.apiKey && props.editingIndexer?.id) {
+    // Redacted/empty secrets are placeholders: never send "REDACTED" to the indexer.
+    // Include id so TestDraft can merge the stored API key / mam_id.
+    if (isUnchangedSecret(payload.apiKey)) {
+      payload.apiKey = ''
+    }
+    if (
+      props.editingIndexer?.id &&
+      (isUnchangedSecret(formData.value.apiKey) || isUnchangedSecret(mamId.value))
+    ) {
       ;(payload as unknown as { id?: number }).id = props.editingIndexer.id
     }
     const result = await apiTestIndexerDraft(payload)
@@ -571,6 +581,8 @@ const handleSubmit = async () => {
     saving.value = false
   }
 }
+
+defineExpose({ testConnection })
 </script>
 
 <style scoped>

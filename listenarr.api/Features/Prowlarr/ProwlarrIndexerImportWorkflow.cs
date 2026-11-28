@@ -67,9 +67,10 @@ namespace Listenarr.Api.Features.Prowlarr
 
             HttpResponseMessage response;
             string payload;
+            Uri? discoveryFinalUri;
             try
             {
-                (response, payload) = await FetchProwlarrIndexersAsync(baseUrl, effectiveApiKey.Trim());
+                (response, payload, discoveryFinalUri) = await FetchProwlarrIndexersAsync(baseUrl, effectiveApiKey.Trim());
             }
             catch (HttpRequestException ex)
             {
@@ -111,6 +112,7 @@ namespace Listenarr.Api.Features.Prowlarr
                 TagFilter = effectiveTagFilter,
             });
 
+            var discoveredBaseUrl = ProwlarrImportUrlPlanner.ResolveIndexerApiBaseUrl(baseUrl, discoveryFinalUri);
             var existingIndexers = await _indexerRepository.GetAllAsync();
             var createdIndexers = new List<Indexer>();
             var skipped = 0;
@@ -118,7 +120,7 @@ namespace Listenarr.Api.Features.Prowlarr
 
             if (!string.IsNullOrWhiteSpace(effectiveTagFilter))
             {
-                tagMap = await TryFetchProwlarrTagMapAsync(baseUrl, effectiveApiKey.Trim());
+                tagMap = await TryFetchProwlarrTagMapAsync(discoveredBaseUrl, effectiveApiKey.Trim());
                 if ((tagMap == null || tagMap.Count == 0) && ProwlarrIndexerPayloadParser.PayloadRequiresTagMap(doc.RootElement))
                 {
                     _logger.LogWarning(
@@ -162,7 +164,7 @@ namespace Listenarr.Api.Features.Prowlarr
                     : string.Empty;
 
                 var implementation = protocol.Equals("usenet", StringComparison.OrdinalIgnoreCase) ? "Newznab" : "Torznab";
-                var proxyUrl = ProwlarrImportUrlPlanner.BuildProxyUrl(baseUrl, indexerId);
+                var proxyUrl = ProwlarrImportUrlPlanner.BuildProxyUrl(discoveredBaseUrl, indexerId);
                 var normalizedUrl = ProwlarrImportUrlPlanner.NormalizeProxyUrl(proxyUrl);
 
                 var exists = existingIndexers.FirstOrDefault(i =>
@@ -217,7 +219,7 @@ namespace Listenarr.Api.Features.Prowlarr
             return ProwlarrIndexerImportWorkflowResult.UpstreamError("Failed to reach Prowlarr API", StatusCodes.Status502BadGateway);
         }
 
-        private async Task<(HttpResponseMessage Response, string Payload)> FetchProwlarrIndexersAsync(string baseUrl, string apiKey)
+        private async Task<(HttpResponseMessage Response, string Payload, Uri? FinalUri)> FetchProwlarrIndexersAsync(string baseUrl, string apiKey)
         {
             var encodedKey = WebUtility.UrlEncode(apiKey);
             // NOTE: This targets external Prowlarr instances, whose API path is /api/v1.
@@ -230,10 +232,11 @@ namespace Listenarr.Api.Features.Prowlarr
 
             HttpResponseMessage? lastResponse = null;
             string lastPayload = string.Empty;
+            Uri? lastFinalUri = null;
 
             foreach (var endpoint in endpoints)
             {
-                var response = await SendValidatedAsync(currentUri =>
+                var (response, finalUri) = await SendValidatedAsync(currentUri =>
                 {
                     var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
                     retryRequest.Headers.Add("X-Api-Key", apiKey);
@@ -243,12 +246,13 @@ namespace Listenarr.Api.Features.Prowlarr
 
                 if (response.IsSuccessStatusCode)
                 {
-                    return (response, body);
+                    return (response, body, finalUri);
                 }
 
                 lastResponse?.Dispose();
                 lastResponse = response;
                 lastPayload = body;
+                lastFinalUri = finalUri;
 
                 if (response.StatusCode != HttpStatusCode.MethodNotAllowed &&
                     response.StatusCode != HttpStatusCode.Unauthorized &&
@@ -258,7 +262,7 @@ namespace Listenarr.Api.Features.Prowlarr
                 }
             }
 
-            return (lastResponse ?? new HttpResponseMessage(HttpStatusCode.BadGateway), lastPayload);
+            return (lastResponse ?? new HttpResponseMessage(HttpStatusCode.BadGateway), lastPayload, lastFinalUri);
         }
 
         private async Task<Dictionary<string, string>?> TryFetchProwlarrTagMapAsync(string baseUrl, string apiKey)
@@ -274,12 +278,12 @@ namespace Listenarr.Api.Features.Prowlarr
 
                 foreach (var endpoint in endpoints)
                 {
-                    using var response = await SendValidatedAsync(currentUri =>
+                    using var response = (await SendValidatedAsync(currentUri =>
                     {
                         var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
                         retryRequest.Headers.Add("X-Api-Key", apiKey);
                         return retryRequest;
-                    }, endpoint);
+                    }, endpoint)).Response;
 
                     var body = await response.Content.ReadAsStringAsync();
                     if (!response.IsSuccessStatusCode)
@@ -345,14 +349,14 @@ namespace Listenarr.Api.Features.Prowlarr
             return null;
         }
 
-        private async Task<HttpResponseMessage> SendValidatedAsync(
+        private async Task<(HttpResponseMessage Response, Uri FinalUri)> SendValidatedAsync(
             Func<Uri, HttpRequestMessage> requestFactory,
             string url,
             HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
             CancellationToken cancellationToken = default)
         {
             var uri = new Uri(url);
-            var (response, _) = await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+            return await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
                 requestFactory,
                 uri,
                 _httpClientNoRedirect,
@@ -360,7 +364,6 @@ namespace Listenarr.Api.Features.Prowlarr
                 allowPrivateTargets: true,
                 completionOption: completionOption,
                 cancellationToken: cancellationToken);
-            return response;
         }
     }
 

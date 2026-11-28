@@ -15,12 +15,31 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import IndexerFormModal from '@/components/settings/IndexerFormModal.vue'
+import { testIndexerDraft } from '@/services/api'
+
+vi.mock('@/services/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/api')>()
+  return {
+    ...actual,
+    testIndexerDraft: vi.fn(async () => ({
+      success: true,
+      message: 'ok',
+      indexer: {},
+    })),
+    createIndexer: vi.fn(),
+    updateIndexer: vi.fn(),
+  }
+})
 
 describe('IndexerFormModal', () => {
+  beforeEach(() => {
+    vi.mocked(testIndexerDraft).mockClear()
+  })
+
   it('renders API key input as PasswordInput for Newznab/Torznab', async () => {
     const wrapper = mount(IndexerFormModal, {
       global: { plugins: [createPinia()] },
@@ -42,5 +61,66 @@ describe('IndexerFormModal', () => {
     const pwdComp = wrapper.findComponent({ name: 'PasswordInput' })
     expect(pwdComp.exists()).toBe(true)
     expect(pwdComp.props('modelValue')).toBe('secret')
+  })
+
+  it('tests existing indexer with REDACTED api key by sending id and omitting the placeholder', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await (wrapper.vm as unknown as { testConnection: () => Promise<void> }).testConnection()
+
+    expect(testIndexerDraft).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(testIndexerDraft).mock.calls[0][0] as {
+      id?: number
+      apiKey?: string
+    }
+    expect(payload.id).toBe(42)
+    expect(payload.apiKey).toBe('')
+    expect(JSON.stringify(payload)).not.toContain('REDACTED')
+    wrapper.unmount()
+  })
+
+  it('does not attach id when testing a new indexer draft', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+    await wrapper.vm.$nextTick()
+
+    await (wrapper.vm as unknown as { testConnection: () => Promise<void> }).testConnection()
+
+    expect(testIndexerDraft).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(testIndexerDraft).mock.calls[0][0] as { id?: number }
+    expect(payload.id).toBeUndefined()
+    wrapper.unmount()
   })
 })

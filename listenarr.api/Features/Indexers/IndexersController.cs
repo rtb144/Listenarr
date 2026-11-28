@@ -352,7 +352,31 @@ namespace Listenarr.Api.Features.Indexers
                 return BadRequest(new { message = "Index data is required" });
             }
 
+            await ApplyStoredSecretsForDraftAsync(indexer);
             return await ExecuteIndexerTestAsync(indexer, persist: false);
+        }
+
+        private async Task ApplyStoredSecretsForDraftAsync(Indexer indexer)
+        {
+            if (indexer.Id == 0)
+            {
+                return;
+            }
+
+            var existing = await _indexerRepository.GetByIdAsync(indexer.Id);
+            if (existing == null)
+            {
+                return;
+            }
+
+            if (ApiResponseRedactor.IsUnchangedSecret(indexer.ApiKey))
+            {
+                indexer.ApiKey = existing.ApiKey;
+            }
+
+            indexer.AdditionalSettings = ApiResponseRedactor.MergeAdditionalSettings(
+                existing.AdditionalSettings,
+                indexer.AdditionalSettings);
         }
 
         /// <summary>
