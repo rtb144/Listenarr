@@ -112,4 +112,14 @@ public sealed class ProwlarrImportUrlPlannerTests : BaseTests
             out var reason));
         Assert.Equal("scheme-downgrade redirect", reason);
     }
+
+    [Fact]
+    public void CanFollowRedirect_RejectsSameSchemePortChange()
+    {
+        Assert.False(ProwlarrImportUrlPlanner.CanFollowRedirect(
+            new Uri("http://192.168.1.10:9696"),
+            new Uri("http://192.168.1.10:9697/api/v1/indexer"),
+            out var reason));
+        Assert.Equal("port-change redirect", reason);
+    }
 }

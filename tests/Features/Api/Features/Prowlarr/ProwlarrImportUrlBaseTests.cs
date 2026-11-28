@@ -216,4 +216,101 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         Assert.IsType<OkObjectResult>(result);
         Assert.Equal("https://192.168.1.10/prowlarr/4/api", (await _indexerRepository.GetAllAsync()).Single().Url);
     }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenHttpUpgradesThenDowngradesToHttp_DoesNotForwardApiKey()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(
+            @"192\.168\.1\.10:9696/api/v1/indexer$",
+            "https://192.168.1.10/prowlarr/api/v1/indexer");
+        mock.Redirect(
+            @"192\.168\.1\.10/prowlarr/api/v1/indexer$",
+            "http://192.168.1.10:9696/downgrade/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/downgrade/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        var history = mock.RequestHistory;
+        Assert.DoesNotContain(
+            history,
+            request => request.RequestUri.AbsolutePath.Contains("/downgrade/", StringComparison.OrdinalIgnoreCase));
+        var httpsIndex = history
+            .Select((request, index) => (request, index))
+            .Where(item => string.Equals(item.request.RequestUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.index)
+            .DefaultIfEmpty(-1)
+            .First();
+        Assert.DoesNotContain(
+            history.Skip(httpsIndex + 1),
+            request => string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+                       && request.GetHeaderValues("X-Api-Key").Count > 0);
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectChangesPortOnSameScheme_DoesNotForwardApiKey()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "http://192.168.1.10:9697/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9697/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("port-change", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.Port == 9697);
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectIncludesUserInfo_DoesNotSendCredentials()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(
+            @"192\.168\.1\.10:9696/api/v1/indexer$",
+            "http://user:pass@192.168.1.10:9696/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.DoesNotContain("user", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pass", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
+        Assert.All(mock.RequestHistory, request => Assert.True(string.IsNullOrEmpty(request.RequestUri.UserInfo)));
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.AbsolutePath.Contains("/prowlarr/", StringComparison.OrdinalIgnoreCase));
+    }
 }

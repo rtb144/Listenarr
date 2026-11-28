@@ -126,8 +126,8 @@ namespace Listenarr.Api.Features.Prowlarr
                 return false;
             }
 
-            // Same-host HTTP → HTTPS is allowed even when the port changes
-            // (for example :9696 → :443). HTTPS → HTTP is never allowed.
+            // Same-host HTTP → HTTPS is allowed on any HTTPS port, not only 443
+            // (for example :9696 → :443 or :8443). HTTPS → HTTP is never allowed.
             if (typedHttp && candidateHttps)
             {
                 return true;
@@ -173,6 +173,14 @@ namespace Listenarr.Api.Features.Prowlarr
         {
             if (string.IsNullOrWhiteSpace(rawUrl)) return rawUrl ?? string.Empty;
             return rawUrl.Trim().TrimEnd('/');
+        }
+    }
+
+    internal sealed class ProwlarrRedirectRejectedException : InvalidOperationException
+    {
+        public ProwlarrRedirectRejectedException(string message)
+            : base(message)
+        {
         }
     }
 }

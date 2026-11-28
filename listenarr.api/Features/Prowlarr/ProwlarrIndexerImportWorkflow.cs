@@ -84,11 +84,18 @@ namespace Listenarr.Api.Features.Prowlarr
             {
                 return BuildProwlarrApiFailure(baseUrl, ex);
             }
-            catch (InvalidOperationException ex)
+            catch (ProwlarrRedirectRejectedException ex)
             {
                 _logger.LogWarning(ex, "Prowlarr request rejected for {Url}", LogRedaction.SanitizeUrl(baseUrl));
                 return ProwlarrIndexerImportWorkflowResult.UpstreamError(
                     ex.Message,
+                    StatusCodes.Status502BadGateway);
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning(ex, "Prowlarr request rejected for {Url}", LogRedaction.SanitizeUrl(baseUrl));
+                return ProwlarrIndexerImportWorkflowResult.UpstreamError(
+                    "Prowlarr request was rejected.",
                     StatusCodes.Status502BadGateway);
             }
 
@@ -354,16 +361,18 @@ namespace Listenarr.Api.Features.Prowlarr
                 throw new UriFormatException("Prowlarr typed base URL is not absolute.");
             }
 
+            var previousHop = typedOrigin;
             var (response, finalUri) = await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
                 currentUri =>
                 {
                     currentUri = ProwlarrImportUrlPlanner.StripUserInfo(currentUri);
-                    if (!ProwlarrImportUrlPlanner.CanFollowRedirect(typedOrigin, currentUri, out var originReason))
+                    if (!ProwlarrImportUrlPlanner.CanFollowRedirect(previousHop, currentUri, out var originReason))
                     {
-                        throw new InvalidOperationException(
+                        throw new ProwlarrRedirectRejectedException(
                             $"Prowlarr redirect to {LogRedaction.SanitizeUrl(currentUri.ToString())} was rejected ({originReason}). The API key was not forwarded.");
                     }
 
+                    previousHop = currentUri;
                     var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
                     request.Headers.Add("X-Api-Key", apiKey);
                     return request;
