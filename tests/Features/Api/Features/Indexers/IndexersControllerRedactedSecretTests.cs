@@ -8,9 +8,11 @@
  * (at your option) any later version.
  */
 
-using System.Net;
+using Listenarr.Tests.Builders;
 using Listenarr.Tests.Common;
+using Listenarr.Tests.Mocks.Indexers;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Listenarr.Tests.Features.Api.Features.Indexers;
 
@@ -19,159 +21,354 @@ namespace Listenarr.Tests.Features.Api.Features.Indexers;
 public sealed class IndexersControllerRedactedSecretTests : BaseTests
 {
     private const string StoredApiKey = "stored-indexer-key";
-
-    private sealed class CaptureHandler : HttpMessageHandler
-    {
-        public HttpRequestMessage? LastRequest { get; private set; }
-
-        private readonly HttpResponseMessage _response;
-
-        public CaptureHandler(HttpResponseMessage response)
-        {
-            _response = response;
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            LastRequest = request;
-            return Task.FromResult(_response);
-        }
-    }
+    private const string StoredMamId = "stored-mam-id";
+    private const string IndexerUrl = "https://indexer.example.test";
 
     [Fact]
     public async Task TestDraft_Newznab_RedactedApiKeyWithId_UsesStoredKey()
     {
-        var stored = await _indexerRepository.AddAsync(new Indexer
-        {
-            Name = "stored",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = StoredApiKey,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var stored = await SaveNewznabAsync();
+        var mock = CreateSuccessfulIndexerMock();
+        var controller = MockUtils.CreateIndexersController(_provider, mock);
 
-        var handler = new CaptureHandler(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{}")
-        });
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
-
-        var result = await controller.TestDraft(new Indexer
-        {
-            Id = stored.Id,
-            Name = "stored",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = ApiResponseRedactor.RedactedValue,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var result = await controller.TestDraft(DraftNewznab(stored.Id, ApiResponseRedactor.RedactedValue, IndexerUrl));
 
         Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(handler.LastRequest);
-        var uri = handler.LastRequest!.RequestUri!.ToString();
-        Assert.Contains("apikey=" + StoredApiKey, uri, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(ApiResponseRedactor.RedactedValue, uri, StringComparison.OrdinalIgnoreCase);
-        Assert.True(handler.LastRequest.Headers.TryGetValues("X-Api-Key", out var headerValues));
-        Assert.Equal(StoredApiKey, headerValues!.Single());
+        AssertExactStoredApiKey(mock, StoredApiKey);
     }
 
     [Fact]
     public async Task TestDraft_Newznab_EmptyApiKeyWithId_UsesStoredKey()
     {
-        var stored = await _indexerRepository.AddAsync(new Indexer
-        {
-            Name = "stored",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = StoredApiKey,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var stored = await SaveNewznabAsync();
+        var mock = CreateSuccessfulIndexerMock();
+        var controller = MockUtils.CreateIndexersController(_provider, mock);
 
-        var handler = new CaptureHandler(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{}")
-        });
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
-
-        var result = await controller.TestDraft(new Indexer
-        {
-            Id = stored.Id,
-            Name = "stored",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = string.Empty,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var result = await controller.TestDraft(DraftNewznab(stored.Id, string.Empty, IndexerUrl));
 
         Assert.IsType<OkObjectResult>(result);
-        Assert.NotNull(handler.LastRequest);
-        Assert.Contains("apikey=" + StoredApiKey, handler.LastRequest!.RequestUri!.ToString(), StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(ApiResponseRedactor.RedactedValue, handler.LastRequest.RequestUri!.ToString(), StringComparison.OrdinalIgnoreCase);
+        AssertExactStoredApiKey(mock, StoredApiKey);
     }
 
     [Fact]
     public async Task TestDraft_Newznab_RedactedApiKeyWithoutId_DoesNotSendRedactedLiteral()
     {
-        var handler = new CaptureHandler(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{}")
-        });
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
+        var mock = CreateSuccessfulIndexerMock();
+        var controller = MockUtils.CreateIndexersController(_provider, mock);
 
-        var result = await controller.TestDraft(new Indexer
-        {
-            Name = "draft",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = ApiResponseRedactor.RedactedValue,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var result = await controller.TestDraft(DraftNewznab(0, ApiResponseRedactor.RedactedValue, IndexerUrl));
 
         Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Null(handler.LastRequest);
+        Assert.Empty(mock.RequestHistory);
+    }
+
+    [Fact]
+    public async Task TestDraft_Newznab_RedactedApiKeyWithMismatchedUrl_DoesNotSendStoredKey()
+    {
+        var stored = await SaveNewznabAsync();
+        var mock = CreateSuccessfulIndexerMock();
+        var controller = MockUtils.CreateIndexersController(_provider, mock);
+
+        var result = await controller.TestDraft(
+            DraftNewznab(stored.Id, ApiResponseRedactor.RedactedValue, "https://attacker.example.test"));
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Empty(mock.RequestHistory);
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value?.ToString() ?? string.Empty;
+        Assert.DoesNotContain(StoredApiKey, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TestDraft_MyAnonamouse_RedactedMamIdWithId_UsesStoredMamIdAndKeepsEditedOptions()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        string? capturedMamId = null;
+        string? capturedSettings = null;
+        var tester = new Mock<IMyAnonamouseConnectionTester>();
+        tester.Setup(value => value.TestAsync(
+                It.IsAny<Indexer>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Indexer, string, CancellationToken>((indexer, mamId, _) =>
+            {
+                capturedMamId = mamId;
+                capturedSettings = indexer.AdditionalSettings;
+            })
+            .ReturnsAsync(MyAnonamouseConnectionTestResult.Success());
+
+        var mock = new IndexerHttpApiMock();
+        var controller = MockUtils.CreateIndexersController(
+            _provider,
+            mock,
+            new IndexerTestWorkflow(
+                _indexerRepository,
+                new HttpClient(mock),
+                NullLogger<IndexerTestWorkflow>.Instance,
+                tester.Object));
+
+        var draft = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://www.myanonamouse.net")
+            .WithAdditionalSettingsJson(
+                """{"mam_id":"REDACTED","mam_options":{"filter":"VIP","enrichResults":true}}""")
+            .Build();
+        draft.Id = stored.Id;
+
+        var result = await controller.TestDraft(draft);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(StoredMamId, capturedMamId);
+        Assert.Contains("\"filter\":\"VIP\"", capturedSettings);
+        Assert.Contains("stored-mam-id", capturedSettings);
+        Assert.DoesNotContain(ApiResponseRedactor.RedactedValue, capturedSettings);
+        tester.Verify(
+            value => value.TestAsync(It.IsAny<Indexer>(), StoredMamId, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task TestDraft_MyAnonamouse_EmptyMamIdWithId_UsesStoredMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""");
+        string? capturedMamId = null;
+        var tester = new Mock<IMyAnonamouseConnectionTester>();
+        tester.Setup(value => value.TestAsync(
+                It.IsAny<Indexer>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Indexer, string, CancellationToken>((_, mamId, _) => capturedMamId = mamId)
+            .ReturnsAsync(MyAnonamouseConnectionTestResult.Success());
+
+        var mock = new IndexerHttpApiMock();
+        var controller = MockUtils.CreateIndexersController(
+            _provider,
+            mock,
+            new IndexerTestWorkflow(
+                _indexerRepository,
+                new HttpClient(mock),
+                NullLogger<IndexerTestWorkflow>.Instance,
+                tester.Object));
+
+        var draft = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://www.myanonamouse.net")
+            .WithAdditionalSettingsJson("""{"mam_id":""}""")
+            .Build();
+        draft.Id = stored.Id;
+
+        var result = await controller.TestDraft(draft);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(StoredMamId, capturedMamId);
+    }
+
+    [Fact]
+    public async Task TestDraft_MyAnonamouse_RedactedMamIdWithMismatchedUrl_DoesNotSendStoredMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""");
+        var tester = new Mock<IMyAnonamouseConnectionTester>();
+        var mock = new IndexerHttpApiMock();
+        var controller = MockUtils.CreateIndexersController(
+            _provider,
+            mock,
+            new IndexerTestWorkflow(
+                _indexerRepository,
+                new HttpClient(mock),
+                NullLogger<IndexerTestWorkflow>.Instance,
+                tester.Object));
+
+        var draft = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://attacker.example.test")
+            .WithAdditionalSettingsJson("""{"mam_id":"REDACTED"}""")
+            .Build();
+        draft.Id = stored.Id;
+
+        var result = await controller.TestDraft(draft);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        tester.Verify(
+            value => value.TestAsync(It.IsAny<Indexer>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        Assert.Empty(mock.RequestHistory);
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value?.ToString() ?? string.Empty;
+        Assert.DoesNotContain(StoredMamId, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TestDraft_MyAnonamouse_RedactedMamIdWithoutMatchingIndexer_DoesNotCallTester()
+    {
+        var tester = new Mock<IMyAnonamouseConnectionTester>();
+        var mock = new IndexerHttpApiMock();
+        var controller = MockUtils.CreateIndexersController(
+            _provider,
+            mock,
+            new IndexerTestWorkflow(
+                _indexerRepository,
+                new HttpClient(mock),
+                NullLogger<IndexerTestWorkflow>.Instance,
+                tester.Object));
+
+        var draft = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://www.myanonamouse.net")
+            .WithAdditionalSettingsJson("""{"mam_id":"REDACTED"}""")
+            .Build();
+        draft.Id = 0;
+
+        var result = await controller.TestDraft(draft);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        tester.Verify(
+            value => value.TestAsync(It.IsAny<Indexer>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Update_WhenApiKeyIsEmpty_ClearsStoredKey()
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl(IndexerUrl)
+                .WithApiKey(string.Empty)
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal(string.Empty, updated!.ApiKey);
     }
 
     [Fact]
     public async Task Update_WhenApiKeyIsRedacted_PreservesStoredKey()
     {
-        var stored = await _indexerRepository.AddAsync(new Indexer
-        {
-            Name = "stored",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test",
-            ApiKey = StoredApiKey,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
 
-        var handler = new CaptureHandler(new HttpResponseMessage(HttpStatusCode.OK));
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
-
-        var result = await controller.Update(stored.Id, new Indexer
-        {
-            Name = "renamed",
-            Type = "Usenet",
-            Implementation = "Newznab",
-            Url = "https://indexer.example.test/updated",
-            ApiKey = ApiResponseRedactor.RedactedValue,
-            Categories = "3030",
-            IsEnabled = true
-        });
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("renamed")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://indexer.example.test/updated")
+                .WithApiKey(ApiResponseRedactor.RedactedValue)
+                .Build());
 
         Assert.IsType<OkObjectResult>(result);
         var updated = await _indexerRepository.GetByIdAsync(stored.Id);
         Assert.Equal(StoredApiKey, updated!.ApiKey);
         Assert.Equal("renamed", updated.Name);
+    }
+
+    [Fact]
+    public async Task Update_WhenMamIdIsRedacted_PreservesStoredMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net")
+                .WithAdditionalSettingsJson("""{"mam_id":"REDACTED","mam_options":{"filter":"VIP"}}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Contains("\"mam_id\":\"stored-mam-id\"", updated!.AdditionalSettings);
+        Assert.Contains("\"filter\":\"VIP\"", updated.AdditionalSettings);
+        Assert.DoesNotContain(ApiResponseRedactor.RedactedValue, updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenMamIdIsEmpty_ClearsStoredMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net")
+                .WithAdditionalSettingsJson("""{"mam_id":"","mam_options":{"filter":"VIP"}}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("""{"mam_id":"","mam_options":{"filter":"VIP"}}""", updated!.AdditionalSettings);
+        Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
+    }
+
+    private Task<Indexer> SaveNewznabAsync()
+        => _indexerRepository.AddAsync(
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl(IndexerUrl)
+                .WithApiKey(StoredApiKey)
+                .Build());
+
+    private Task<Indexer> SaveMamAsync(string additionalSettings)
+        => _indexerRepository.AddAsync(
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net")
+                .WithAdditionalSettingsJson(additionalSettings)
+                .Build());
+
+    private static Indexer DraftNewznab(int id, string apiKey, string url)
+    {
+        var draft = new IndexerBuilder()
+            .WithName("stored")
+            .WithType("Usenet")
+            .WithImplementation("Newznab")
+            .WithUrl(url)
+            .WithApiKey(apiKey)
+            .Build();
+        draft.Id = id;
+        return draft;
+    }
+
+    private static IndexerHttpApiMock CreateSuccessfulIndexerMock()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson("indexer\\.example\\.test", "{}");
+        return mock;
+    }
+
+    private static void AssertExactStoredApiKey(IndexerHttpApiMock mock, string expectedKey)
+    {
+        Assert.Single(mock.RequestHistory);
+        var uri = mock.GetLastRequest().RequestUri;
+        Assert.NotNull(uri);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        Assert.True(query.TryGetValue("apikey", out var values));
+        Assert.Equal(expectedKey, Assert.Single(values));
+        Assert.DoesNotContain(ApiResponseRedactor.RedactedValue, uri.ToString(), StringComparison.Ordinal);
+        Assert.Equal(expectedKey, Assert.Single(mock.RequestHistory[0].GetHeaderValues("X-Api-Key")));
     }
 }

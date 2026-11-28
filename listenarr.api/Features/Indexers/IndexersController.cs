@@ -281,7 +281,9 @@ namespace Listenarr.Api.Features.Indexers
             existing.Type = indexer.Type;
             existing.Implementation = indexer.Implementation;
             existing.Url = indexer.Url;
-            existing.ApiKey = indexer.ApiKey == ApiResponseRedactor.RedactedValue ? existing.ApiKey : indexer.ApiKey;
+            existing.ApiKey = ApiResponseRedactor.IsRedactedSentinel(indexer.ApiKey)
+                ? existing.ApiKey
+                : indexer.ApiKey;
             existing.Categories = indexer.Categories;
             existing.AnimeCategories = indexer.AnimeCategories;
             existing.Tags = indexer.Tags;
@@ -352,31 +354,8 @@ namespace Listenarr.Api.Features.Indexers
                 return BadRequest(new { message = "Index data is required" });
             }
 
-            await ApplyStoredSecretsForDraftAsync(indexer);
+            await IndexerDraftSecretMerger.ApplyStoredSecretsAsync(indexer, _indexerRepository);
             return await ExecuteIndexerTestAsync(indexer, persist: false);
-        }
-
-        private async Task ApplyStoredSecretsForDraftAsync(Indexer indexer)
-        {
-            if (indexer.Id == 0)
-            {
-                return;
-            }
-
-            var existing = await _indexerRepository.GetByIdAsync(indexer.Id);
-            if (existing == null)
-            {
-                return;
-            }
-
-            if (ApiResponseRedactor.IsUnchangedSecret(indexer.ApiKey))
-            {
-                indexer.ApiKey = existing.ApiKey;
-            }
-
-            indexer.AdditionalSettings = ApiResponseRedactor.MergeAdditionalSettings(
-                existing.AdditionalSettings,
-                indexer.AdditionalSettings);
         }
 
         /// <summary>

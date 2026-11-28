@@ -6,6 +6,7 @@ namespace Listenarr.Tests.Builders
     {
         private readonly Indexer _indexer = new();
         private Dictionary<string, string> _additionalSettings = [];
+        private string? _additionalSettingsJson;
 
         public IndexerBuilder()
         {
@@ -86,9 +87,16 @@ namespace Listenarr.Tests.Builders
             return this;
         }
 
+        public IndexerBuilder WithAdditionalSettingsJson(string json)
+        {
+            _additionalSettingsJson = json;
+            return this;
+        }
+
         public Indexer Build()
         {
-            _indexer.AdditionalSettings = JsonSerializer.Serialize(_additionalSettings);
+            _indexer.AdditionalSettings = _additionalSettingsJson
+                ?? JsonSerializer.Serialize(_additionalSettings);
 
             return _indexer;
         }

@@ -123,4 +123,97 @@ describe('IndexerFormModal', () => {
     expect(payload.id).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('sends a newly typed API key without attaching id', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    const pwdComp = wrapper.findComponent({ name: 'PasswordInput' })
+    await pwdComp.setValue('typed-new-key')
+    await (wrapper.vm as unknown as { testConnection: () => Promise<void> }).testConnection()
+
+    expect(testIndexerDraft).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(testIndexerDraft).mock.calls[0][0] as {
+      id?: number
+      apiKey?: string
+    }
+    expect(payload.id).toBeUndefined()
+    expect(payload.apiKey).toBe('typed-new-key')
+    wrapper.unmount()
+  })
+
+  it('does not attach id when the draft URL no longer matches the stored indexer', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    const urlInput = wrapper.find('#url')
+    await urlInput.setValue('https://attacker.example.test')
+    await (wrapper.vm as unknown as { testConnection: () => Promise<void> }).testConnection()
+
+    const payload = vi.mocked(testIndexerDraft).mock.calls[0][0] as {
+      id?: number
+      apiKey?: string
+      url?: string
+    }
+    expect(payload.id).toBeUndefined()
+    expect(payload.url).toBe('https://attacker.example.test')
+    expect(payload.apiKey).toBe('')
+    wrapper.unmount()
+  })
 })

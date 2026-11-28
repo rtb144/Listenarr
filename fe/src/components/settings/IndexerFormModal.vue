@@ -504,6 +504,9 @@ const closeModal = () => {
 const isUnchangedSecret = (value?: string | null) =>
   !value || value.trim() === '' || value === 'REDACTED'
 
+const normalizeEndpoint = (value?: string | null) =>
+  (value ?? '').trim().replace(/\/+$/, '').toLowerCase()
+
 const testConnection = async () => {
   testing.value = true
   try {
@@ -513,11 +516,20 @@ const testConnection = async () => {
     if (isUnchangedSecret(payload.apiKey)) {
       payload.apiKey = ''
     }
-    if (
-      props.editingIndexer?.id &&
-      (isUnchangedSecret(formData.value.apiKey) || isUnchangedSecret(mamId.value))
-    ) {
-      ;(payload as unknown as { id?: number }).id = props.editingIndexer.id
+    const editing = props.editingIndexer
+    const sameEndpoint =
+      !!editing &&
+      normalizeEndpoint(payload.url) === normalizeEndpoint(editing.url) &&
+      (payload.implementation || '').trim().toLowerCase() ===
+        (editing.implementation || '').trim().toLowerCase()
+    const needsStoredApiKey =
+      isUnchangedSecret(formData.value.apiKey) &&
+      payload.implementation !== 'MyAnonamouse' &&
+      payload.implementation !== 'InternetArchive'
+    const needsStoredMamId =
+      payload.implementation === 'MyAnonamouse' && isUnchangedSecret(mamId.value)
+    if (editing?.id && sameEndpoint && (needsStoredApiKey || needsStoredMamId)) {
+      ;(payload as unknown as { id?: number }).id = editing.id
     }
     const result = await apiTestIndexerDraft(payload)
     if (result.success) {

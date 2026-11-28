@@ -37,20 +37,45 @@ namespace Listenarr.Api.Features.Prowlarr
             return builder.Uri.ToString().TrimEnd('/');
         }
 
-        public static string ResolveIndexerApiBaseUrl(string typedBaseUrl, Uri? finalUri)
+        public static string ResolveIndexerApiBaseUrl(string typedBaseUrl, Uri? finalUri, ILogger? logger = null)
         {
-            if (finalUri != null && TryGetBaseUrlFromIndexerApiUri(finalUri, out var discovered))
+            var typed = typedBaseUrl.TrimEnd('/');
+            if (finalUri == null)
             {
-                return discovered;
+                return typed;
             }
 
-            return typedBaseUrl.TrimEnd('/');
+            if (!TryGetBaseUrlFromIndexerApiUri(finalUri, out var discovered))
+            {
+                logger?.LogWarning(
+                    "Prowlarr discovery URI {Uri} is not an indexer API path; using typed base {Base}",
+                    LogRedaction.SanitizeUrl(finalUri.ToString()),
+                    LogRedaction.SanitizeUrl(typed));
+                return typed;
+            }
+
+            if (!CanFollowRedirect(typed, discovered, out var rejectReason))
+            {
+                logger?.LogWarning(
+                    "Prowlarr discovery URI {Uri} rejected ({Reason}); using typed base {Base}",
+                    LogRedaction.SanitizeUrl(discovered),
+                    rejectReason,
+                    LogRedaction.SanitizeUrl(typed));
+                return typed;
+            }
+
+            return discovered;
         }
 
         public static bool TryGetBaseUrlFromIndexerApiUri(Uri uri, out string baseUrl)
         {
             baseUrl = string.Empty;
-            var path = uri.AbsolutePath.TrimEnd('/');
+            if (!uri.IsAbsoluteUri)
+            {
+                return false;
+            }
+
+            var path = Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
             const string suffix = "/api/v1/indexer";
             if (!path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
@@ -58,14 +83,79 @@ namespace Listenarr.Api.Features.Prowlarr
             }
 
             var rootPath = path[..^suffix.Length];
-            var builder = new UriBuilder(uri)
+            if (string.IsNullOrEmpty(rootPath))
             {
+                rootPath = "/";
+            }
+
+            var builder = new UriBuilder
+            {
+                Scheme = uri.Scheme,
+                Host = uri.Host,
+                Port = uri.Port,
                 Path = rootPath,
                 Query = string.Empty,
-                Fragment = string.Empty
+                Fragment = string.Empty,
+                UserName = string.Empty,
+                Password = string.Empty
             };
             baseUrl = builder.Uri.ToString().TrimEnd('/');
             return true;
+        }
+
+        public static bool CanFollowRedirect(string typedBaseUrl, string candidateUrl, out string reason)
+        {
+            reason = string.Empty;
+            if (!Uri.TryCreate(typedBaseUrl, UriKind.Absolute, out var typed)
+                || !Uri.TryCreate(candidateUrl, UriKind.Absolute, out var candidate))
+            {
+                reason = "invalid URL";
+                return false;
+            }
+
+            return CanFollowRedirect(typed, candidate, out reason);
+        }
+
+        public static bool CanFollowRedirect(Uri typedOrigin, Uri candidate, out string reason)
+        {
+            reason = string.Empty;
+            if (!string.Equals(typedOrigin.Host, candidate.Host, StringComparison.OrdinalIgnoreCase)
+                || typedOrigin.Port != candidate.Port)
+            {
+                reason = "cross-host redirect";
+                return false;
+            }
+
+            var typedHttps = string.Equals(typedOrigin.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+            var candidateHttp = string.Equals(candidate.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+            if (typedHttps && candidateHttp)
+            {
+                reason = "scheme-downgrade redirect";
+                return false;
+            }
+
+            if (!string.Equals(typedOrigin.Scheme, candidate.Scheme, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "scheme-change redirect";
+                return false;
+            }
+
+            return true;
+        }
+
+        public static Uri StripUserInfo(Uri uri)
+        {
+            if (string.IsNullOrEmpty(uri.UserInfo))
+            {
+                return uri;
+            }
+
+            var builder = new UriBuilder(uri)
+            {
+                UserName = string.Empty,
+                Password = string.Empty
+            };
+            return builder.Uri;
         }
 
         public static string BuildProxyUrl(string baseUrl, int indexerId)

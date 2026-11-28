@@ -8,10 +8,9 @@
  * (at your option) any later version.
  */
 
-using System.Net;
-using System.Text;
 using Listenarr.Api.Dtos;
 using Listenarr.Tests.Common;
+using Listenarr.Tests.Mocks.Indexers;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Listenarr.Tests.Features.Api.Features.Prowlarr;
@@ -32,83 +31,157 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         ]
         """;
 
-    private sealed class CaptureHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responseFactory;
+    private const string TaggedIndexerPayload = """
+        [
+          {
+            "id": 4,
+            "name": "Tagged UrlBase Indexer",
+            "protocol": "torrent",
+            "tags": [7],
+            "categories": [5000],
+            "enable": true
+          }
+        ]
+        """;
 
-        public List<string> RequestedUrls { get; } = new();
-
-        public CaptureHandler(Func<HttpRequestMessage, HttpResponseMessage> responseFactory)
-        {
-            _responseFactory = responseFactory;
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            RequestedUrls.Add(request.RequestUri?.ToString() ?? string.Empty);
-            return Task.FromResult(_responseFactory(request));
-        }
-    }
+    private const string TagPayload = """
+        [
+          { "id": 7, "label": "audiobooks" }
+        ]
+        """;
 
     [Fact]
     public async Task ImportFromProwlarr_WhenRedirectedToUrlBase_StoresProxyUnderDiscoveredBase()
     {
-        var handler = new CaptureHandler(request =>
-        {
-            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
-            if (path.Equals("/api/v1/indexer", StringComparison.OrdinalIgnoreCase))
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
             {
-                return new HttpResponseMessage(HttpStatusCode.Found)
-                {
-                    Headers = { Location = new Uri("/prowlarr/api/v1/indexer", UriKind.Relative) }
-                };
-            }
-
-            if (path.Equals("/prowlarr/api/v1/indexer", StringComparison.OrdinalIgnoreCase))
-            {
-                return JsonOk(IndexerPayload);
-            }
-
-            return new HttpResponseMessage(HttpStatusCode.NotFound);
-        });
-
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
-        var result = await controller.ImportFromProwlarr(new ProwlarrImportRequestDto
-        {
-            Url = "http://192.168.1.10",
-            Port = 9696,
-            ApiKey = "prowlarr-test-key"
-        });
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
 
         Assert.IsType<OkObjectResult>(result);
-        var imported = (await _indexerRepository.GetAllAsync()).Single();
-        Assert.Equal("http://192.168.1.10:9696/prowlarr/4/api", imported.Url);
-        Assert.Contains("http://192.168.1.10:9696/prowlarr/api/v1/indexer", handler.RequestedUrls);
+        Assert.Equal("http://192.168.1.10:9696/prowlarr/4/api", (await _indexerRepository.GetAllAsync()).Single().Url);
+        Assert.Contains(
+            mock.RequestHistory,
+            request => request.RequestUri.ToString() == "http://192.168.1.10:9696/prowlarr/api/v1/indexer");
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectHasTrailingSlash_StoresProxyUnderDiscoveredBase()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "/prowlarr/api/v1/indexer/");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer/?$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("http://192.168.1.10:9696/prowlarr/4/api", (await _indexerRepository.GetAllAsync()).Single().Url);
     }
 
     [Fact]
     public async Task ImportFromProwlarr_WhenNoRedirect_StoresProxyUnderTypedBase()
     {
-        var handler = new CaptureHandler(_ => JsonOk(IndexerPayload));
-        var controller = MockUtils.CreateIndexersController(_provider, handler);
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson(@"192\.168\.1\.10:9696/api/v1/indexer", IndexerPayload);
 
-        var result = await controller.ImportFromProwlarr(new ProwlarrImportRequestDto
-        {
-            Url = "http://192.168.1.10",
-            Port = 9696,
-            ApiKey = "prowlarr-test-key"
-        });
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("http://192.168.1.10:9696/4/api", (await _indexerRepository.GetAllAsync()).Single().Url);
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.ToString().Contains("/prowlarr/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectedToUrlBaseWithTagFilter_LooksUpTagsOnDiscoveredBase()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", TaggedIndexerPayload);
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/tag$", TagPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
 
         Assert.IsType<OkObjectResult>(result);
         var imported = (await _indexerRepository.GetAllAsync()).Single();
-        Assert.Equal("http://192.168.1.10:9696/4/api", imported.Url);
-        Assert.Contains("http://192.168.1.10:9696/api/v1/indexer", handler.RequestedUrls);
-        Assert.DoesNotContain(handler.RequestedUrls, url => url.Contains("/prowlarr/", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("Tagged UrlBase Indexer (Prowlarr)", imported.Name);
+        Assert.Equal("http://192.168.1.10:9696/prowlarr/4/api", imported.Url);
+        Assert.Contains(
+            mock.RequestHistory,
+            request => request.RequestUri.ToString() == "http://192.168.1.10:9696/prowlarr/api/v1/tag");
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.AbsolutePath.Equals("/api/v1/tag", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static HttpResponseMessage JsonOk(string json)
-        => new(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectChangesHost_DoesNotForwardApiKey()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "http://192.168.1.11:9696/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.11:9696/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.IsType<ObjectResult>(result);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.Host == "192.168.1.11");
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectDowngradesScheme_DoesNotForwardApiKey()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "http://192.168.1.10:9696/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "https://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.IsType<ObjectResult>(result);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase));
+    }
 }

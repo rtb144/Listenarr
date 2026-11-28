@@ -112,7 +112,7 @@ namespace Listenarr.Api.Features.Prowlarr
                 TagFilter = effectiveTagFilter,
             });
 
-            var discoveredBaseUrl = ProwlarrImportUrlPlanner.ResolveIndexerApiBaseUrl(baseUrl, discoveryFinalUri);
+            var discoveredBaseUrl = ProwlarrImportUrlPlanner.ResolveIndexerApiBaseUrl(baseUrl, discoveryFinalUri, _logger);
             var existingIndexers = await _indexerRepository.GetAllAsync();
             var createdIndexers = new List<Indexer>();
             var skipped = 0;
@@ -236,12 +236,7 @@ namespace Listenarr.Api.Features.Prowlarr
 
             foreach (var endpoint in endpoints)
             {
-                var (response, finalUri) = await SendValidatedAsync(currentUri =>
-                {
-                    var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                    retryRequest.Headers.Add("X-Api-Key", apiKey);
-                    return retryRequest;
-                }, endpoint);
+                var (response, finalUri) = await SendProwlarrAsync(baseUrl, apiKey, endpoint);
                 var body = await response.Content.ReadAsStringAsync();
 
                 if (response.IsSuccessStatusCode)
@@ -278,12 +273,7 @@ namespace Listenarr.Api.Features.Prowlarr
 
                 foreach (var endpoint in endpoints)
                 {
-                    using var response = (await SendValidatedAsync(currentUri =>
-                    {
-                        var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                        retryRequest.Headers.Add("X-Api-Key", apiKey);
-                        return retryRequest;
-                    }, endpoint)).Response;
+                    using var response = (await SendProwlarrAsync(baseUrl, apiKey, endpoint)).Response;
 
                     var body = await response.Content.ReadAsStringAsync();
                     if (!response.IsSuccessStatusCode)
@@ -349,21 +339,64 @@ namespace Listenarr.Api.Features.Prowlarr
             return null;
         }
 
-        private async Task<(HttpResponseMessage Response, Uri FinalUri)> SendValidatedAsync(
-            Func<Uri, HttpRequestMessage> requestFactory,
+        private async Task<(HttpResponseMessage Response, Uri FinalUri)> SendProwlarrAsync(
+            string typedBaseUrl,
+            string apiKey,
             string url,
             HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
             CancellationToken cancellationToken = default)
         {
-            var uri = new Uri(url);
-            return await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
-                requestFactory,
-                uri,
-                _httpClientNoRedirect,
-                _logger,
-                allowPrivateTargets: true,
-                completionOption: completionOption,
-                cancellationToken: cancellationToken);
+            if (!Uri.TryCreate(typedBaseUrl, UriKind.Absolute, out var typedOrigin))
+            {
+                throw new UriFormatException("Prowlarr typed base URL is not absolute.");
+            }
+
+            Uri currentUri = ProwlarrImportUrlPlanner.StripUserInfo(new Uri(url));
+            HttpResponseMessage? response = null;
+            const int maxRedirects = 5;
+
+            for (var redirectCount = 0; redirectCount <= maxRedirects; redirectCount++)
+            {
+                currentUri = ProwlarrImportUrlPlanner.StripUserInfo(currentUri);
+                if (!OutboundRequestSecurity.TryValidateExternalHttpUri(currentUri, out var uriValidationReason, allowPrivateTargets: true))
+                {
+                    throw new InvalidOperationException($"Blocked outbound URL: {uriValidationReason}");
+                }
+
+                if (!ProwlarrImportUrlPlanner.CanFollowRedirect(typedOrigin, currentUri, out var originReason))
+                {
+                    _logger.LogWarning(
+                        "Prowlarr redirect to {Uri} rejected ({Reason}); not forwarding API key. Using typed base {Base}",
+                        LogRedaction.SanitizeUrl(currentUri.ToString()),
+                        originReason,
+                        LogRedaction.SanitizeUrl(typedBaseUrl));
+                    return (response ?? new HttpResponseMessage(HttpStatusCode.BadGateway), new Uri(typedBaseUrl));
+                }
+
+                response?.Dispose();
+                using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                request.Headers.Add("X-Api-Key", apiKey);
+                response = await _httpClientNoRedirect.SendAsync(request, completionOption, cancellationToken);
+
+                if (OutboundRequestSecurity.IsRedirectStatusCode(response.StatusCode))
+                {
+                    var location = response.Headers.Location;
+                    if (location == null)
+                    {
+                        throw new HttpRequestException($"Redirect response from {currentUri} did not include a Location header.");
+                    }
+
+                    currentUri = ProwlarrImportUrlPlanner.StripUserInfo(
+                        location.IsAbsoluteUri ? location : new Uri(currentUri, location));
+                    continue;
+                }
+
+                var finalUri = ProwlarrImportUrlPlanner.StripUserInfo(response.RequestMessage?.RequestUri ?? currentUri);
+                return (response, finalUri);
+            }
+
+            response?.Dispose();
+            throw new HttpRequestException($"Too many redirects while sending outbound request (>{maxRedirects}).");
         }
     }
 

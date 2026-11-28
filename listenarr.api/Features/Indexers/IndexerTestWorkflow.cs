@@ -73,7 +73,7 @@ namespace Listenarr.Api.Features.Indexers
                     var retryRequest = new HttpRequestMessage(HttpMethod.Get, currentUri);
                     retryRequest.Headers.UserAgent.ParseAdd(userAgent);
                     if (!string.IsNullOrEmpty(indexer.ApiKey)
-                        && !string.Equals(indexer.ApiKey, ApiResponseRedactor.RedactedValue, StringComparison.Ordinal))
+                        && !ApiResponseRedactor.IsRedactedSentinel(indexer.ApiKey))
                     {
                         retryRequest.Headers.Add("X-Api-Key", indexer.ApiKey);
                     }
