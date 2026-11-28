@@ -79,6 +79,22 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
     }
 
     [Fact]
+    public async Task TestDraft_Newznab_RedactedApiKeyWithCaseOnlyPathChange_DoesNotSendStoredKey()
+    {
+        var stored = await SaveNewznabAsync("https://indexer.example.test/Trusted");
+        var mock = CreateSuccessfulIndexerMock();
+        var controller = MockUtils.CreateIndexersController(_provider, mock);
+
+        var result = await controller.TestDraft(
+            DraftNewznab(stored.Id, ApiResponseRedactor.RedactedValue, "https://indexer.example.test/trusted"));
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Empty(mock.RequestHistory);
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value?.ToString() ?? string.Empty;
+        Assert.DoesNotContain(StoredApiKey, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TestDraft_MyAnonamouse_RedactedMamIdWithId_UsesStoredMamIdAndKeepsEditedOptions()
     {
         var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
@@ -186,6 +202,41 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
             .WithType("Torrent")
             .WithImplementation("MyAnonamouse")
             .WithUrl("https://attacker.example.test")
+            .WithAdditionalSettingsJson("""{"mam_id":"REDACTED"}""")
+            .Build();
+        draft.Id = stored.Id;
+
+        var result = await controller.TestDraft(draft);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        tester.Verify(
+            value => value.TestAsync(It.IsAny<Indexer>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        Assert.Empty(mock.RequestHistory);
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value?.ToString() ?? string.Empty;
+        Assert.DoesNotContain(StoredMamId, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TestDraft_MyAnonamouse_RedactedMamIdWithCaseOnlyPathChange_DoesNotSendStoredMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""", "https://www.myanonamouse.net/Trusted");
+        var tester = new Mock<IMyAnonamouseConnectionTester>();
+        var mock = new IndexerHttpApiMock();
+        var controller = MockUtils.CreateIndexersController(
+            _provider,
+            mock,
+            new IndexerTestWorkflow(
+                _indexerRepository,
+                new HttpClient(mock),
+                NullLogger<IndexerTestWorkflow>.Instance,
+                tester.Object));
+
+        var draft = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://www.myanonamouse.net/trusted")
             .WithAdditionalSettingsJson("""{"mam_id":"REDACTED"}""")
             .Build();
         draft.Id = stored.Id;
@@ -320,23 +371,23 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
         Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
     }
 
-    private Task<Indexer> SaveNewznabAsync()
+    private Task<Indexer> SaveNewznabAsync(string? url = null)
         => _indexerRepository.AddAsync(
             new IndexerBuilder()
                 .WithName("stored")
                 .WithType("Usenet")
                 .WithImplementation("Newznab")
-                .WithUrl(IndexerUrl)
+                .WithUrl(url ?? IndexerUrl)
                 .WithApiKey(StoredApiKey)
                 .Build());
 
-    private Task<Indexer> SaveMamAsync(string additionalSettings)
+    private Task<Indexer> SaveMamAsync(string additionalSettings, string? url = null)
         => _indexerRepository.AddAsync(
             new IndexerBuilder()
                 .WithName("mam")
                 .WithType("Torrent")
                 .WithImplementation("MyAnonamouse")
-                .WithUrl("https://www.myanonamouse.net")
+                .WithUrl(url ?? "https://www.myanonamouse.net")
                 .WithAdditionalSettingsJson(additionalSettings)
                 .Build());
 

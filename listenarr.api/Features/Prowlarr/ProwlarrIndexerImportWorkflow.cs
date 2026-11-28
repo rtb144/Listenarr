@@ -86,7 +86,10 @@ namespace Listenarr.Api.Features.Prowlarr
             }
             catch (InvalidOperationException ex)
             {
-                return BuildProwlarrApiFailure(baseUrl, ex);
+                _logger.LogWarning(ex, "Prowlarr request rejected for {Url}", LogRedaction.SanitizeUrl(baseUrl));
+                return ProwlarrIndexerImportWorkflowResult.UpstreamError(
+                    ex.Message,
+                    StatusCodes.Status502BadGateway);
             }
 
             using (response)
@@ -351,52 +354,28 @@ namespace Listenarr.Api.Features.Prowlarr
                 throw new UriFormatException("Prowlarr typed base URL is not absolute.");
             }
 
-            Uri currentUri = ProwlarrImportUrlPlanner.StripUserInfo(new Uri(url));
-            HttpResponseMessage? response = null;
-            const int maxRedirects = 5;
-
-            for (var redirectCount = 0; redirectCount <= maxRedirects; redirectCount++)
-            {
-                currentUri = ProwlarrImportUrlPlanner.StripUserInfo(currentUri);
-                if (!OutboundRequestSecurity.TryValidateExternalHttpUri(currentUri, out var uriValidationReason, allowPrivateTargets: true))
+            var (response, finalUri) = await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+                currentUri =>
                 {
-                    throw new InvalidOperationException($"Blocked outbound URL: {uriValidationReason}");
-                }
-
-                if (!ProwlarrImportUrlPlanner.CanFollowRedirect(typedOrigin, currentUri, out var originReason))
-                {
-                    _logger.LogWarning(
-                        "Prowlarr redirect to {Uri} rejected ({Reason}); not forwarding API key. Using typed base {Base}",
-                        LogRedaction.SanitizeUrl(currentUri.ToString()),
-                        originReason,
-                        LogRedaction.SanitizeUrl(typedBaseUrl));
-                    return (response ?? new HttpResponseMessage(HttpStatusCode.BadGateway), new Uri(typedBaseUrl));
-                }
-
-                response?.Dispose();
-                using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                request.Headers.Add("X-Api-Key", apiKey);
-                response = await _httpClientNoRedirect.SendAsync(request, completionOption, cancellationToken);
-
-                if (OutboundRequestSecurity.IsRedirectStatusCode(response.StatusCode))
-                {
-                    var location = response.Headers.Location;
-                    if (location == null)
+                    currentUri = ProwlarrImportUrlPlanner.StripUserInfo(currentUri);
+                    if (!ProwlarrImportUrlPlanner.CanFollowRedirect(typedOrigin, currentUri, out var originReason))
                     {
-                        throw new HttpRequestException($"Redirect response from {currentUri} did not include a Location header.");
+                        throw new InvalidOperationException(
+                            $"Prowlarr redirect to {LogRedaction.SanitizeUrl(currentUri.ToString())} was rejected ({originReason}). The API key was not forwarded.");
                     }
 
-                    currentUri = ProwlarrImportUrlPlanner.StripUserInfo(
-                        location.IsAbsoluteUri ? location : new Uri(currentUri, location));
-                    continue;
-                }
+                    var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                    request.Headers.Add("X-Api-Key", apiKey);
+                    return request;
+                },
+                ProwlarrImportUrlPlanner.StripUserInfo(new Uri(url)),
+                _httpClientNoRedirect,
+                _logger,
+                allowPrivateTargets: true,
+                completionOption: completionOption,
+                cancellationToken: cancellationToken);
 
-                var finalUri = ProwlarrImportUrlPlanner.StripUserInfo(response.RequestMessage?.RequestUri ?? currentUri);
-                return (response, finalUri);
-            }
-
-            response?.Dispose();
-            throw new HttpRequestException($"Too many redirects while sending outbound request (>{maxRedirects}).");
+            return (response, ProwlarrImportUrlPlanner.StripUserInfo(finalUri));
         }
     }
 

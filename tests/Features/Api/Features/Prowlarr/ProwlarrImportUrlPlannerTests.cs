@@ -24,9 +24,20 @@ public sealed class ProwlarrImportUrlPlannerTests : BaseTests
         var parsed = ProwlarrImportUrlPlanner.TryGetBaseUrlFromIndexerApiUri(uri, out var baseUrl);
 
         Assert.True(parsed);
+        Assert.Equal("http://192.168.1.10:9696/prowlarr%20app", baseUrl);
         Assert.DoesNotContain("%2520", baseUrl, StringComparison.Ordinal);
-        Assert.Contains("prowlarr", baseUrl, StringComparison.OrdinalIgnoreCase);
-        Assert.StartsWith("http://192.168.1.10:9696/", baseUrl);
+    }
+
+    [Fact]
+    public void TryGetBaseUrlFromIndexerApiUri_PreservesPercent25WithoutDoubleDecoding()
+    {
+        var uri = new Uri("http://192.168.1.10:9696/prowlarr%25app/api/v1/indexer");
+
+        var parsed = ProwlarrImportUrlPlanner.TryGetBaseUrlFromIndexerApiUri(uri, out var baseUrl);
+
+        Assert.True(parsed);
+        Assert.Equal("http://192.168.1.10:9696/prowlarr%25app", baseUrl);
+        Assert.DoesNotContain("%2525", baseUrl, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -80,5 +91,25 @@ public sealed class ProwlarrImportUrlPlannerTests : BaseTests
 
         Assert.Equal("http://192.168.1.10:9696/prowlarr/api/v1/indexer", stripped.ToString());
         Assert.True(string.IsNullOrEmpty(stripped.UserInfo));
+    }
+
+    [Fact]
+    public void CanFollowRedirect_AllowsSameHostHttpToHttpsIncludingPortChange()
+    {
+        Assert.True(ProwlarrImportUrlPlanner.CanFollowRedirect(
+            new Uri("http://192.168.1.10:9696"),
+            new Uri("https://192.168.1.10/prowlarr/api/v1/indexer"),
+            out var reason));
+        Assert.Empty(reason);
+    }
+
+    [Fact]
+    public void CanFollowRedirect_RejectsHttpsToHttp()
+    {
+        Assert.False(ProwlarrImportUrlPlanner.CanFollowRedirect(
+            new Uri("https://192.168.1.10:9696"),
+            new Uri("http://192.168.1.10:9696/prowlarr/api/v1/indexer"),
+            out var reason));
+        Assert.Equal("scheme-downgrade redirect", reason);
     }
 }

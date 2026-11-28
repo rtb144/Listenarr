@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 
+using System.Net;
 using Listenarr.Api.Dtos;
 using Listenarr.Tests.Common;
 using Listenarr.Tests.Mocks.Indexers;
@@ -156,7 +157,12 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
                 ApiKey = "prowlarr-test-key"
             });
 
-        Assert.IsType<ObjectResult>(result);
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
             mock.RequestHistory,
@@ -178,10 +184,36 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
                 ApiKey = "prowlarr-test-key"
             });
 
-        Assert.IsType<ObjectResult>(result);
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
             mock.RequestHistory,
             request => string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenRedirectUpgradesHttpToHttps_UsesDiscoveredBase()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(
+            @"192\.168\.1\.10:9696/api/v1/indexer$",
+            "https://192.168.1.10/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10/prowlarr/api/v1/indexer$", IndexerPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("https://192.168.1.10/prowlarr/4/api", (await _indexerRepository.GetAllAsync()).Single().Url);
     }
 }

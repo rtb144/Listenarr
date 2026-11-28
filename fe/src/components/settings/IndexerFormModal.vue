@@ -504,8 +504,28 @@ const closeModal = () => {
 const isUnchangedSecret = (value?: string | null) =>
   !value || value.trim() === '' || value === 'REDACTED'
 
-const normalizeEndpoint = (value?: string | null) =>
-  (value ?? '').trim().replace(/\/+$/, '').toLowerCase()
+const endpointsMatch = (left?: string | null, right?: string | null) => {
+  const parse = (value?: string | null) => {
+    const raw = (value ?? '').trim()
+    if (!raw) return null
+    try {
+      return new URL(raw)
+    } catch {
+      return null
+    }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (!a || !b) {
+    return (left ?? '').trim().replace(/\/+$/, '') === (right ?? '').trim().replace(/\/+$/, '')
+  }
+  return (
+    a.protocol.toLowerCase() === b.protocol.toLowerCase() &&
+    a.hostname.toLowerCase() === b.hostname.toLowerCase() &&
+    a.port === b.port &&
+    a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '')
+  )
+}
 
 const testConnection = async () => {
   testing.value = true
@@ -519,7 +539,7 @@ const testConnection = async () => {
     const editing = props.editingIndexer
     const sameEndpoint =
       !!editing &&
-      normalizeEndpoint(payload.url) === normalizeEndpoint(editing.url) &&
+      endpointsMatch(payload.url, editing.url) &&
       (payload.implementation || '').trim().toLowerCase() ===
         (editing.implementation || '').trim().toLowerCase()
     const needsStoredApiKey =

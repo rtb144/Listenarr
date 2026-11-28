@@ -45,8 +45,10 @@ namespace Listenarr.Api.Features.Indexers
         }
 
         /// <summary>
-        /// Compare indexer endpoints by scheme, host, port, and path (trailing slashes
-        /// and host/scheme case ignored). Query strings are ignored.
+        /// Compare indexer endpoints by scheme, host, port, and path.
+        /// Scheme and host are compared case-insensitively; path is compared
+        /// case-sensitively because HTTP routing can distinguish /Trusted from /trusted.
+        /// Trailing slashes are ignored. Query strings are ignored.
         /// </summary>
         public static bool AreEquivalentEndpoints(string? left, string? right)
         {
@@ -55,7 +57,7 @@ namespace Listenarr.Api.Features.Indexers
                 return string.Equals(
                     left?.Trim().TrimEnd('/'),
                     right?.Trim().TrimEnd('/'),
-                    StringComparison.OrdinalIgnoreCase);
+                    StringComparison.Ordinal);
             }
 
             return string.Equals(leftUri.Scheme, rightUri.Scheme, StringComparison.OrdinalIgnoreCase)
@@ -64,7 +66,7 @@ namespace Listenarr.Api.Features.Indexers
                    && string.Equals(
                        leftUri.AbsolutePath.TrimEnd('/'),
                        rightUri.AbsolutePath.TrimEnd('/'),
-                       StringComparison.OrdinalIgnoreCase);
+                       StringComparison.Ordinal);
         }
 
         private static bool TryGetEndpoint(string? rawUrl, out Uri uri)

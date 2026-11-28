@@ -75,7 +75,10 @@ namespace Listenarr.Api.Features.Prowlarr
                 return false;
             }
 
-            var path = Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
+            // Use the already-escaped AbsolutePath. Unescaping then assigning to
+            // UriBuilder.Path would decode %25 and re-escape, which can drop a
+            // literal percent or double-encode %20.
+            var path = uri.AbsolutePath.TrimEnd('/');
             const string suffix = "/api/v1/indexer";
             if (!path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
@@ -83,23 +86,10 @@ namespace Listenarr.Api.Features.Prowlarr
             }
 
             var rootPath = path[..^suffix.Length];
-            if (string.IsNullOrEmpty(rootPath))
-            {
-                rootPath = "/";
-            }
-
-            var builder = new UriBuilder
-            {
-                Scheme = uri.Scheme,
-                Host = uri.Host,
-                Port = uri.Port,
-                Path = rootPath,
-                Query = string.Empty,
-                Fragment = string.Empty,
-                UserName = string.Empty,
-                Password = string.Empty
-            };
-            baseUrl = builder.Uri.ToString().TrimEnd('/');
+            var origin = StripUserInfo(uri).GetLeftPart(UriPartial.Authority);
+            baseUrl = string.IsNullOrEmpty(rootPath)
+                ? origin.TrimEnd('/')
+                : (origin + rootPath).TrimEnd('/');
             return true;
         }
 
@@ -119,24 +109,39 @@ namespace Listenarr.Api.Features.Prowlarr
         public static bool CanFollowRedirect(Uri typedOrigin, Uri candidate, out string reason)
         {
             reason = string.Empty;
-            if (!string.Equals(typedOrigin.Host, candidate.Host, StringComparison.OrdinalIgnoreCase)
-                || typedOrigin.Port != candidate.Port)
+            if (!string.Equals(typedOrigin.Host, candidate.Host, StringComparison.OrdinalIgnoreCase))
             {
                 reason = "cross-host redirect";
                 return false;
             }
 
             var typedHttps = string.Equals(typedOrigin.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+            var typedHttp = string.Equals(typedOrigin.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+            var candidateHttps = string.Equals(candidate.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
             var candidateHttp = string.Equals(candidate.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+
             if (typedHttps && candidateHttp)
             {
                 reason = "scheme-downgrade redirect";
                 return false;
             }
 
+            // Same-host HTTP → HTTPS is allowed even when the port changes
+            // (for example :9696 → :443). HTTPS → HTTP is never allowed.
+            if (typedHttp && candidateHttps)
+            {
+                return true;
+            }
+
             if (!string.Equals(typedOrigin.Scheme, candidate.Scheme, StringComparison.OrdinalIgnoreCase))
             {
                 reason = "scheme-change redirect";
+                return false;
+            }
+
+            if (typedOrigin.Port != candidate.Port)
+            {
+                reason = "port-change redirect";
                 return false;
             }
 

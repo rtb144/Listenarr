@@ -216,4 +216,49 @@ describe('IndexerFormModal', () => {
     expect(payload.apiKey).toBe('')
     wrapper.unmount()
   })
+
+  it('does not attach id when only the URL path case changed', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test/Trusted',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    const urlInput = wrapper.find('#url')
+    await urlInput.setValue('https://indexer.example.test/trusted')
+    await (wrapper.vm as unknown as { testConnection: () => Promise<void> }).testConnection()
+
+    const payload = vi.mocked(testIndexerDraft).mock.calls[0][0] as {
+      id?: number
+      url?: string
+    }
+    expect(payload.id).toBeUndefined()
+    expect(payload.url).toBe('https://indexer.example.test/trusted')
+    wrapper.unmount()
+  })
 })
