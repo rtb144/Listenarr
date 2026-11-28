@@ -160,8 +160,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("cross-host", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
@@ -187,8 +188,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
@@ -240,8 +242,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         var history = mock.RequestHistory;
@@ -312,5 +315,36 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         Assert.DoesNotContain(
             mock.RequestHistory,
             request => request.RequestUri.AbsolutePath.Contains("/prowlarr/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_SurfacesRedirectReason()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson(@"192\.168\.1\.10:9696/api/v1/indexer$", TaggedIndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        mock.RespondJson(@"192\.168\.1\.11:9696/api/v1/tag$", TagPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("tag lookup redirect was refused", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("tags required for tag-filtered import", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.Host == "192.168.1.11");
     }
 }

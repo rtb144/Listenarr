@@ -130,6 +130,9 @@ public static class OutboundRequestSecurity
         }
     }
 
+    // validateHop is invoked before each send with (previousHop, currentUri).
+    // The first previous hop is hopOrigin when set, otherwise initialUri.
+    // Throw from validateHop to reject the hop before requestFactory runs.
     public static async Task<(HttpResponseMessage Response, Uri FinalUri)> SendWithValidatedRedirectsAsync(
         Func<Uri, HttpRequestMessage> requestFactory,
         Uri initialUri,
@@ -138,12 +141,15 @@ public static class OutboundRequestSecurity
         bool allowPrivateTargets = false,
         int maxRedirects = 5,
         HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<Uri, Uri>? validateHop = null,
+        Uri? hopOrigin = null)
     {
         if (requestFactory == null) throw new ArgumentNullException(nameof(requestFactory));
         if (noRedirectClient == null) throw new ArgumentNullException(nameof(noRedirectClient));
 
         Uri currentUri = initialUri;
+        Uri previousHop = hopOrigin ?? initialUri;
         HttpResponseMessage? response = null;
 
         for (var redirectCount = 0; redirectCount <= maxRedirects; redirectCount++)
@@ -157,6 +163,8 @@ public static class OutboundRequestSecurity
             {
                 throw new InvalidOperationException("Blocked outbound URL: DNS resolved to private or loopback address");
             }
+
+            validateHop?.Invoke(previousHop, currentUri);
 
             response?.Dispose();
             using var request = requestFactory(currentUri);
@@ -176,6 +184,7 @@ public static class OutboundRequestSecurity
                     throw new InvalidOperationException($"Blocked redirect target: {redirectValidationReason}");
                 }
 
+                previousHop = currentUri;
                 currentUri = nextUri;
                 continue;
             }

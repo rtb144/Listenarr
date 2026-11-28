@@ -130,7 +130,22 @@ namespace Listenarr.Api.Features.Prowlarr
 
             if (!string.IsNullOrWhiteSpace(effectiveTagFilter))
             {
-                tagMap = await TryFetchProwlarrTagMapAsync(discoveredBaseUrl, effectiveApiKey.Trim());
+                try
+                {
+                    tagMap = await TryFetchProwlarrTagMapAsync(discoveredBaseUrl, effectiveApiKey.Trim());
+                }
+                catch (ProwlarrRedirectRejectedException ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Prowlarr tag lookup redirect was refused ({Reason}) for {Url}",
+                        ex.Message,
+                        LogRedaction.SanitizeUrl(baseUrl));
+                    return ProwlarrIndexerImportWorkflowResult.UpstreamError(
+                        $"Prowlarr tag lookup redirect was refused ({ex.Message}).",
+                        StatusCodes.Status502BadGateway);
+                }
+
                 if ((tagMap == null || tagMap.Count == 0) && ProwlarrIndexerPayloadParser.PayloadRequiresTagMap(doc.RootElement))
                 {
                     _logger.LogWarning(
@@ -329,6 +344,10 @@ namespace Listenarr.Api.Features.Prowlarr
                     return result;
                 }
             }
+            catch (ProwlarrRedirectRejectedException)
+            {
+                throw;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
                 _logger.LogWarning(ex, "Failed to load Prowlarr tags from {Url}", LogRedaction.SanitizeUrl(baseUrl));
@@ -361,18 +380,10 @@ namespace Listenarr.Api.Features.Prowlarr
                 throw new UriFormatException("Prowlarr typed base URL is not absolute.");
             }
 
-            var previousHop = typedOrigin;
             var (response, finalUri) = await OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
                 currentUri =>
                 {
                     currentUri = ProwlarrImportUrlPlanner.StripUserInfo(currentUri);
-                    if (!ProwlarrImportUrlPlanner.CanFollowRedirect(previousHop, currentUri, out var originReason))
-                    {
-                        throw new ProwlarrRedirectRejectedException(
-                            $"Prowlarr redirect to {LogRedaction.SanitizeUrl(currentUri.ToString())} was rejected ({originReason}). The API key was not forwarded.");
-                    }
-
-                    previousHop = currentUri;
                     var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
                     request.Headers.Add("X-Api-Key", apiKey);
                     return request;
@@ -382,7 +393,16 @@ namespace Listenarr.Api.Features.Prowlarr
                 _logger,
                 allowPrivateTargets: true,
                 completionOption: completionOption,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                validateHop: (previousHop, nextHop) =>
+                {
+                    nextHop = ProwlarrImportUrlPlanner.StripUserInfo(nextHop);
+                    if (!ProwlarrImportUrlPlanner.CanFollowRedirect(previousHop, nextHop, out var originReason))
+                    {
+                        throw new ProwlarrRedirectRejectedException(originReason);
+                    }
+                },
+                hopOrigin: typedOrigin);
 
             return (response, ProwlarrImportUrlPlanner.StripUserInfo(finalUri));
         }
