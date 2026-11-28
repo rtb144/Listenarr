@@ -23,6 +23,12 @@ public static class ApiResponseRedactor
 {
     public const string RedactedValue = "REDACTED";
 
+    public static bool IsRedactedSentinel(string? value)
+        => string.Equals(value, RedactedValue, StringComparison.Ordinal);
+
+    public static bool IsUnchangedSecret(string? value)
+        => string.IsNullOrWhiteSpace(value) || IsRedactedSentinel(value);
+
     public static ApiConfiguration RedactApiConfiguration(ApiConfiguration config)
     {
         var clone = Clone(config);
@@ -122,7 +128,10 @@ public static class ApiResponseRedactor
     /// Merge incoming AdditionalSettings JSON with existing DB values, preserving
     /// real secrets when the incoming payload contains "REDACTED" placeholders.
     /// </summary>
-    public static string? MergeAdditionalSettings(string? existingJson, string? incomingJson)
+    public static string? MergeAdditionalSettings(
+        string? existingJson,
+        string? incomingJson,
+        bool preserveEmptySensitiveSecrets = false)
     {
         // Fully redacted or empty → preserve existing
         if (string.IsNullOrWhiteSpace(incomingJson) || incomingJson == RedactedValue)
@@ -137,15 +146,15 @@ public static class ApiResponseRedactor
             if (incomingDoc.RootElement.ValueKind != JsonValueKind.Object)
                 return incomingJson;
 
-            // Quick scan: any values are "REDACTED"?
+            // Quick scan: any values are "REDACTED" (or empty sensitive secrets on TestDraft)?
             bool hasRedacted = incomingDoc.RootElement.EnumerateObject().Any(prop =>
                 prop.Value.ValueKind == JsonValueKind.String &&
-                prop.Value.GetString() == RedactedValue);
+                IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets));
 
             if (!hasRedacted)
                 return incomingJson;
 
-            // Merge: use incoming values except where they're "REDACTED" — keep existing for those
+            // Merge: use incoming values except where they're unchanged secrets — keep existing for those
             using var existingDoc = JsonDocument.Parse(existingJson);
             if (existingDoc.RootElement.ValueKind != JsonValueKind.Object)
                 return incomingJson;
@@ -157,7 +166,7 @@ public static class ApiResponseRedactor
                 foreach (var prop in incomingDoc.RootElement.EnumerateObject())
                 {
                     if (prop.Value.ValueKind == JsonValueKind.String &&
-                        prop.Value.GetString() == RedactedValue &&
+                        IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets) &&
                         existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue))
                     {
                         writer.WritePropertyName(prop.Name);
@@ -280,6 +289,10 @@ public static class ApiResponseRedactor
         }
         return clone;
     }
+
+    private static bool IsUnchangedSecretValue(string key, string? value, bool preserveEmptySensitiveSecrets)
+        => string.Equals(value, RedactedValue, StringComparison.Ordinal)
+           || (preserveEmptySensitiveSecrets && IsSensitiveKey(key) && string.IsNullOrWhiteSpace(value));
 
     private static bool IsSensitiveKey(string? key)
     {
