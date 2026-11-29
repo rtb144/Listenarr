@@ -601,12 +601,87 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(result);
         var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
-        Assert.Contains("Re-enter the indexer secrets", body, StringComparison.Ordinal);
+        Assert.Contains("Re-enter the cookie", body, StringComparison.Ordinal);
         Assert.DoesNotContain("stored-cookie", body, StringComparison.Ordinal);
 
         var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
         Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
         Assert.Contains("\"cookie\":\"stored-cookie\"", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenStoredApiKeyEmptyAndRedactedApiKeyAndUrlChanges_DoesNotRejectForApiKey()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""");
+        Assert.True(string.IsNullOrEmpty(stored.ApiKey));
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithApiKey(ApiResponseRedactor.RedactedValue)
+                .WithAdditionalSettingsJson("""{"mam_id":"typed-new-mam"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains("\"mam_id\":\"typed-new-mam\"", updated.AdditionalSettings);
+        Assert.True(string.IsNullOrEmpty(updated.ApiKey));
+        Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenWhitespaceApiKeyAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://attacker.example.test")
+                .WithApiKey("   ")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the API key", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(StoredApiKey, body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal(IndexerUrl, reloaded!.Url);
+        Assert.Equal(StoredApiKey, reloaded.ApiKey);
+    }
+
+    [Fact]
+    public async Task Update_WhenTokenIsRedactedAndUrlChanges_MessageNamesToken()
+    {
+        var stored = await SaveMamAsync("""{"token":"stored-token"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"token":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the token", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("mam_id", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-token", body, StringComparison.Ordinal);
     }
 
     [Fact]

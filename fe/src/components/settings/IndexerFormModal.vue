@@ -509,23 +509,35 @@ const isUnchangedSecret = (value?: string | null) =>
   !value || value.trim() === '' || value === 'REDACTED'
 
 const parseApiErrorMessage = (error: unknown, fallback: string) => {
-  const err = error as { body?: unknown; message?: string }
-  if (err?.body) {
-    try {
-      const errorData =
-        typeof err.body === 'string' ? JSON.parse(err.body) : (err.body as Record<string, unknown>)
-      return (
-        (errorData as { message?: string; error?: string }).message ||
-        (errorData as { message?: string; error?: string }).error ||
-        fallback
-      )
-    } catch {
-      if (typeof err.body === 'string' && err.body.length > 0) {
-        return err.body
-      }
-    }
+  const err = error as { body?: unknown }
+  const raw = err?.body
+  if (raw == null || raw === '') {
+    return fallback
   }
-  return err?.message || fallback
+
+  let parsed: unknown
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return fallback
+    }
+  } else {
+    parsed = raw
+  }
+
+  if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return fallback
+  }
+
+  const record = parsed as { message?: unknown; error?: unknown }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    return record.message
+  }
+  if (typeof record.error === 'string' && record.error.trim()) {
+    return record.error
+  }
+  return fallback
 }
 
 // Matches IndexerUrlNormalizer.AreEquivalentEndpoints: scheme/host ignore-case,
@@ -563,41 +575,41 @@ const matchesStoredIndexer = (url?: string | null, implementation?: string | nul
   )
 }
 
-const secretReentryRequired = computed(
-  () => !matchesStoredIndexer(formData.value.url, formData.value.implementation),
-)
-
-const storedApiKeyWasRedacted = computed(() => props.editingIndexer?.apiKey === 'REDACTED')
-
-const storedMamIdWasRedacted = computed(() => {
-  const raw = props.editingIndexer?.additionalSettings
-  if (!raw) return false
-  try {
-    const settings = JSON.parse(raw) as { mam_id?: string }
-    return settings.mam_id === 'REDACTED'
-  } catch {
-    return false
-  }
+const secretReentryRequired = computed(() => {
+  if (!props.editingIndexer) return false
+  return !matchesStoredIndexer(formData.value.url, formData.value.implementation)
 })
+
+const watcherClearedApiKey = ref(false)
+const watcherClearedMamId = ref(false)
 
 watch(
   () => [formData.value.url, formData.value.implementation] as const,
   () => {
+    if (!props.editingIndexer) {
+      watcherClearedApiKey.value = false
+      watcherClearedMamId.value = false
+      return
+    }
     if (secretReentryRequired.value) {
       if (formData.value.apiKey === 'REDACTED') {
         formData.value.apiKey = ''
+        watcherClearedApiKey.value = true
       }
       if (mamId.value === 'REDACTED') {
         mamId.value = ''
+        watcherClearedMamId.value = true
       }
       return
     }
-    if (formData.value.apiKey === '' && storedApiKeyWasRedacted.value) {
+    if (watcherClearedApiKey.value && formData.value.apiKey === '') {
       formData.value.apiKey = 'REDACTED'
     }
-    if (mamId.value === '' && storedMamIdWasRedacted.value) {
+    if (watcherClearedMamId.value && mamId.value === '') {
       mamId.value = 'REDACTED'
     }
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
   },
 )
 
@@ -660,7 +672,7 @@ const handleSubmit = async () => {
   }
 }
 
-defineExpose({ testConnection, handleSubmit })
+defineExpose({ testConnection, handleSubmit, parseApiErrorMessage })
 </script>
 
 <style scoped>

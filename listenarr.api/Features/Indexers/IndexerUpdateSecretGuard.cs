@@ -12,30 +12,15 @@ namespace Listenarr.Api.Features.Indexers
 {
     internal static class IndexerUpdateSecretGuard
     {
-        public const string ApiKeyReentryMessage =
-            "Re-enter the API key. The indexer URL or implementation changed, so the stored key cannot be kept.";
-
-        public const string MamIdReentryMessage =
-            "Re-enter the mam_id. The indexer URL or implementation changed, so the stored secret cannot be kept.";
-
-        public const string AdditionalSecretsReentryMessage =
-            "Re-enter the indexer secrets. The indexer URL or implementation changed, so stored secrets cannot be kept.";
+        public const string DestinationChangedSuffix =
+            "The indexer URL or implementation changed, so the stored secret cannot be kept.";
 
         /// <summary>
         /// Rejects an Update that would keep a stored secret while pointing the
         /// indexer at a different endpoint or implementation.
         ///
         /// Keeping the DB key in that case pairs it with a URL the caller chose.
-        /// The next search or Test then sends the real secret to that destination.
-        /// Equivalence uses the same rule as TestDraft:
-        /// <see cref="IndexerDraftSecretMerger.MatchesStoredIndexer"/>.
-        ///
-        /// A <c>REDACTED</c> API key, a <c>REDACTED</c> mam_id/cookie/token field,
-        /// or AdditionalSettings that is null, empty, or the whole-string
-        /// <c>REDACTED</c> (all of which make
-        /// <see cref="ApiResponseRedactor.MergeAdditionalSettings"/> keep stored
-        /// secrets) is rejected when the destination changed. Empty per-field
-        /// values still clear; a newly typed secret is saved.
+        /// Equivalence uses <see cref="IndexerDraftSecretMerger.MatchesStoredIndexer"/>.
         /// See rtb144/Listenarr#2.
         /// </summary>
         public static bool TryRejectRedactedSecretOnDestinationChange(
@@ -49,65 +34,46 @@ namespace Listenarr.Api.Features.Indexers
                 return false;
             }
 
-            if (ApiResponseRedactor.IsRedactedSentinel(incoming.ApiKey))
+            var names = new List<string>();
+            if (WouldKeepStoredApiKey(stored, incoming))
             {
-                message = ApiKeyReentryMessage;
-                return true;
+                names.Add("API key");
             }
 
-            if (!ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
-                    stored.AdditionalSettings,
-                    incoming.AdditionalSettings))
+            names.AddRange(ApiResponseRedactor.GetPreservedSecretNames(
+                stored.AdditionalSettings,
+                incoming.AdditionalSettings));
+
+            if (names.Count == 0)
             {
                 return false;
             }
 
-            message = IncomingMamIdIsRedacted(incoming.AdditionalSettings)
-                      || StoredHasMamId(stored.AdditionalSettings)
-                ? MamIdReentryMessage
-                : AdditionalSecretsReentryMessage;
+            message = $"Re-enter the {string.Join(", ", names.Distinct(StringComparer.Ordinal))}. {DestinationChangedSuffix}";
             return true;
         }
 
-        private static bool IncomingMamIdIsRedacted(string? additionalSettings)
+        /// <summary>
+        /// REDACTED or whitespace-only incoming keys are keep-sentinels (same as the
+        /// frontend <c>isUnchangedSecret</c> trim). Empty still means clear.
+        /// Do not reject when nothing usable is stored (for example a MAM row).
+        /// </summary>
+        private static bool WouldKeepStoredApiKey(Indexer stored, Indexer incoming)
         {
-            return TryReadMamId(additionalSettings, out var mamId)
-                   && ApiResponseRedactor.IsRedactedSentinel(mamId);
-        }
-
-        private static bool StoredHasMamId(string? additionalSettings)
-        {
-            return TryReadMamId(additionalSettings, out var mamId)
-                   && !string.IsNullOrWhiteSpace(mamId)
-                   && !ApiResponseRedactor.IsRedactedSentinel(mamId);
-        }
-
-        private static bool TryReadMamId(string? additionalSettings, out string? mamId)
-        {
-            mamId = null;
-            if (string.IsNullOrWhiteSpace(additionalSettings)
-                || ApiResponseRedactor.IsRedactedSentinel(additionalSettings))
+            if (!HasUsableStoredApiKey(stored.ApiKey))
             {
                 return false;
             }
 
-            try
-            {
-                using var doc = System.Text.Json.JsonDocument.Parse(additionalSettings);
-                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
-                    || !doc.RootElement.TryGetProperty("mam_id", out var mam)
-                    || mam.ValueKind != System.Text.Json.JsonValueKind.String)
-                {
-                    return false;
-                }
-
-                mamId = mam.GetString();
-                return true;
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                return false;
-            }
+            return ApiResponseRedactor.IsRedactedSentinel(incoming.ApiKey)
+                   || IsWhitespaceOnly(incoming.ApiKey);
         }
+
+        private static bool HasUsableStoredApiKey(string? storedApiKey)
+            => !string.IsNullOrWhiteSpace(storedApiKey)
+               && !ApiResponseRedactor.IsRedactedSentinel(storedApiKey);
+
+        private static bool IsWhitespaceOnly(string? value)
+            => !string.IsNullOrEmpty(value) && string.IsNullOrWhiteSpace(value);
     }
 }

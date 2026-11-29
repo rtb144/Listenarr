@@ -271,10 +271,12 @@ namespace Listenarr.Api.Features.Indexers
         /// The literal <c>REDACTED</c> means "keep the stored secret" only when the
         /// URL and implementation still match the saved row (scheme and host
         /// case-insensitive, path case-sensitive, trailing slashes ignored).
-        /// If the destination changed, a REDACTED API key, a REDACTED mam_id/cookie/token,
-        /// or AdditionalSettings that is null, empty, or the whole string REDACTED
-        /// is rejected with 400; re-enter the secrets. An empty field still clears
-        /// that secret. A newly typed value is saved.
+        /// If the destination changed, a REDACTED or whitespace-only API key (when a
+        /// usable key is stored), a REDACTED mam_id/cookie/token, or AdditionalSettings
+        /// that is null, empty, or the whole string REDACTED is rejected with 400.
+        /// The message names the secret that would have been kept. An empty field still
+        /// clears that secret. A newly typed value is saved. REDACTED is ignored when
+        /// no API key is stored (for example MyAnonamouse).
         /// </remarks>
         [HttpPut("{id}")]
         public async Task<IActionResult> Update(int id, [FromBody] Indexer indexer)
@@ -299,6 +301,7 @@ namespace Listenarr.Api.Features.Indexers
             existing.Implementation = indexer.Implementation;
             existing.Url = indexer.Url;
             existing.ApiKey = ApiResponseRedactor.IsRedactedSentinel(indexer.ApiKey)
+                            || (!string.IsNullOrEmpty(indexer.ApiKey) && string.IsNullOrWhiteSpace(indexer.ApiKey))
                 ? existing.ApiKey
                 : indexer.ApiKey;
             existing.Categories = indexer.Categories;
