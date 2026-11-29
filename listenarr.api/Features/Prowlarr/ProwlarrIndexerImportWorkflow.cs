@@ -142,7 +142,7 @@ namespace Listenarr.Api.Features.Prowlarr
                     _logger.LogWarning(
                         ex,
                         "Prowlarr tag lookup redirect was refused for {Url}. The API key was not forwarded.",
-                        LogRedaction.SanitizeUrl(baseUrl));
+                        LogRedaction.SanitizeUrl(discoveredBaseUrl));
                     return ProwlarrIndexerImportWorkflowResult.UpstreamError(
                         $"Prowlarr tag lookup redirect was refused ({ex.Message}).",
                         StatusCodes.Status502BadGateway);

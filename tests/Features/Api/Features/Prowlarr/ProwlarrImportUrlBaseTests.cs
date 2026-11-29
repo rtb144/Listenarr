@@ -405,6 +405,30 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
     }
 
     [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_LogsDiscoveredBaseUrl()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", TaggedIndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/prowlarr/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        var logger = new CapturingLogger();
+        var result = await CreateController(mock, logger).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        Assert.Equal((int)HttpStatusCode.BadGateway, Assert.IsType<ObjectResult>(result).StatusCode);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains("/prowlarr", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("192.168.1.11", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("prowlarr-test-key", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ImportFromProwlarr_WhenIndexerRedirectIsRefused_LogsApiKeyHint()
     {
         var mock = new IndexerHttpApiMock();

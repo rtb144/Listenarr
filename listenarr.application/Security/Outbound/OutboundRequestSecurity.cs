@@ -178,12 +178,14 @@ public static class OutboundRequestSecurity
                 var location = response.Headers.Location;
                 if (location == null)
                 {
+                    DisposeResponse(ref response);
                     throw new HttpRequestException($"Redirect response from {currentUri} did not include a Location header.");
                 }
 
                 var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
                 if (!TryValidateExternalHttpUri(nextUri, out var redirectValidationReason, allowPrivateTargets))
                 {
+                    DisposeResponse(ref response);
                     throw new InvalidOperationException($"Blocked redirect target: {redirectValidationReason}");
                 }
 
@@ -195,19 +197,27 @@ public static class OutboundRequestSecurity
             var finalUri = response.RequestMessage?.RequestUri ?? currentUri;
             if (!TryValidateExternalHttpUri(finalUri, out var finalValidationReason, allowPrivateTargets))
             {
+                DisposeResponse(ref response);
                 throw new InvalidOperationException($"Blocked final outbound URL: {finalValidationReason}");
             }
 
             if (!await TryValidateResolvedExternalHttpUriAsync(finalUri, logger, allowPrivateTargets))
             {
+                DisposeResponse(ref response);
                 throw new InvalidOperationException("Blocked final outbound URL: DNS resolved to private or loopback address");
             }
 
             return (response, finalUri);
         }
 
-        response?.Dispose();
+        DisposeResponse(ref response);
         throw new HttpRequestException($"Too many redirects while sending outbound request (>{maxRedirects}).");
+    }
+
+    private static void DisposeResponse(ref HttpResponseMessage? response)
+    {
+        response?.Dispose();
+        response = null;
     }
 
     public static bool IsRedirectStatusCode(HttpStatusCode statusCode)

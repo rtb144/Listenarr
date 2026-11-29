@@ -133,6 +133,78 @@ public sealed class OutboundRequestSecurityRedirectTests : BaseTests
         Assert.Equal([first], factoryUris);
     }
 
+    [Fact]
+    public async Task SendWithValidatedRedirectsAsync_WhenRedirectOmitsLocation_DisposesResponse()
+    {
+        var first = new Uri("http://192.168.1.10:9696/start");
+        var redirectResponse = new TrackingResponse(HttpStatusCode.Redirect);
+
+        using var handler = new ScriptedHandler(redirectResponse);
+        using var client = new HttpClient(handler);
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+                uri => new HttpRequestMessage(HttpMethod.Get, uri),
+                first,
+                client,
+                NullLogger.Instance,
+                allowPrivateTargets: true));
+
+        Assert.Contains("did not include a Location header", ex.Message, StringComparison.Ordinal);
+        Assert.True(redirectResponse.WasDisposed);
+    }
+
+    [Fact]
+    public async Task SendWithValidatedRedirectsAsync_WhenRedirectTargetIsBlocked_DisposesResponse()
+    {
+        var first = new Uri("http://192.168.1.10:9696/start");
+        var redirectResponse = new TrackingResponse(HttpStatusCode.Redirect)
+        {
+            Headers = { Location = new Uri("ftp://192.168.1.10/next") }
+        };
+
+        using var handler = new ScriptedHandler(redirectResponse);
+        using var client = new HttpClient(handler);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+                uri => new HttpRequestMessage(HttpMethod.Get, uri),
+                first,
+                client,
+                NullLogger.Instance,
+                allowPrivateTargets: true));
+
+        Assert.Contains("Blocked redirect target", ex.Message, StringComparison.Ordinal);
+        Assert.True(redirectResponse.WasDisposed);
+    }
+
+    [Fact]
+    public async Task SendWithValidatedRedirectsAsync_WhenFinalUriIsBlocked_DisposesResponse()
+    {
+        var first = new Uri("http://192.168.1.10:9696/start");
+        var okResponse = new TrackingResponse(HttpStatusCode.OK)
+        {
+            Content = new StringContent("ok"),
+            RequestMessage = new HttpRequestMessage(
+                HttpMethod.Get,
+                new Uri("http://user:pass@192.168.1.10:9696/start"))
+        };
+
+        using var handler = new ScriptedHandler(okResponse);
+        using var client = new HttpClient(handler);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+                uri => new HttpRequestMessage(HttpMethod.Get, uri),
+                first,
+                client,
+                NullLogger.Instance,
+                allowPrivateTargets: true));
+
+        Assert.Contains("Blocked final outbound URL", ex.Message, StringComparison.Ordinal);
+        Assert.True(okResponse.WasDisposed);
+    }
+
     private sealed class TrackingResponse : HttpResponseMessage
     {
         public TrackingResponse(HttpStatusCode statusCode)
