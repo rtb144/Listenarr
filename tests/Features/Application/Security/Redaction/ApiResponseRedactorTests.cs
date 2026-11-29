@@ -146,6 +146,53 @@ public sealed class ApiResponseRedactorTests : BaseTests
         Assert.False(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(existing, incoming));
     }
 
+    [Fact]
+    public void GetPreservedSecretNames_RedactedNestedObject_FindsToken()
+    {
+        var names = ApiResponseRedactor.GetPreservedSecretNames(
+            """{"outer":{"token":"stored-token"}}""",
+            """{"outer":"REDACTED"}""");
+
+        Assert.Equal(["token"], names);
+        Assert.True(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+            """{"outer":{"token":"stored-token"}}""",
+            """{"outer":"REDACTED"}"""));
+    }
+
+    [Fact]
+    public void GetPreservedSecretNames_RedactedArray_FindsToken()
+    {
+        var names = ApiResponseRedactor.GetPreservedSecretNames(
+            """{"items":[{"token":"stored-token"}]}""",
+            """{"items":"REDACTED"}""");
+
+        Assert.Contains("token", names);
+        Assert.True(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+            """{"items":[{"token":"stored-token"}]}""",
+            """{"items":"REDACTED"}"""));
+    }
+
+    [Fact]
+    public void GetPreservedSecretNames_RedactedNestedObject_FindsCaseVariantCookie()
+    {
+        var names = ApiResponseRedactor.GetPreservedSecretNames(
+            """{"outer":{"Cookie":"stored-cookie"}}""",
+            """{"outer":"REDACTED"}""");
+
+        Assert.Equal(["cookie"], names);
+    }
+
+    [Fact]
+    public void GetPreservedSecretNames_RedactedNonSecretNestedObject_IsEmpty()
+    {
+        Assert.Empty(ApiResponseRedactor.GetPreservedSecretNames(
+            """{"outer":{"filter":"VIP"}}""",
+            """{"outer":"REDACTED"}"""));
+        Assert.False(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+            """{"outer":{"filter":"VIP"}}""",
+            """{"outer":"REDACTED"}"""));
+    }
+
     private static HashSet<string> SensitiveValues(string? json)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);

@@ -233,16 +233,12 @@ public static class ApiResponseRedactor
             {
                 if (prop.Value.ValueKind != JsonValueKind.String
                     || !IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets: false)
-                    || !existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue)
-                    || existingValue.ValueKind != JsonValueKind.String
-                    || string.IsNullOrWhiteSpace(existingValue.GetString())
-                    || IsRedactedSentinel(existingValue.GetString())
-                    || !IsSensitiveKey(prop.Name))
+                    || !existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue))
                 {
                     continue;
                 }
 
-                names.Add(SecretLabel(prop.Name));
+                CollectPreservedSecretNamesFromRestored(prop.Name, existingValue, names);
             }
 
             return names.Distinct(StringComparer.Ordinal).ToArray();
@@ -250,6 +246,36 @@ public static class ApiResponseRedactor
         catch (JsonException)
         {
             return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// Walk the JSON value the merger copies back for a REDACTED property.
+    /// Nested objects and arrays are included; secret-named keys are matched
+    /// case-insensitively.
+    /// </summary>
+    private static void CollectPreservedSecretNamesFromRestored(
+        string propertyName,
+        JsonElement restored,
+        List<string> names)
+    {
+        if (restored.ValueKind == JsonValueKind.String)
+        {
+            if (IsSensitiveKey(propertyName)
+                && !string.IsNullOrWhiteSpace(restored.GetString())
+                && !IsRedactedSentinel(restored.GetString()))
+            {
+                names.Add(SecretLabel(propertyName));
+            }
+
+            return;
+        }
+
+        var nested = new List<(string Label, string Value)>();
+        CollectSensitiveSecrets(restored, nested);
+        foreach (var secret in nested)
+        {
+            names.Add(secret.Label);
         }
     }
 

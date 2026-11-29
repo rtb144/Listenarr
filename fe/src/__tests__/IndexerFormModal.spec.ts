@@ -444,6 +444,69 @@ describe('IndexerFormModal', () => {
     wrapper.unmount()
   })
 
+  it('resets watcher-cleared flags when switching indexers or reopening the modal', async () => {
+    const indexerA = {
+      id: 42,
+      name: 'Indexer A',
+      type: 'Usenet',
+      implementation: 'Newznab',
+      url: 'https://indexer-a.example.test',
+      apiKey: 'REDACTED',
+      categories: '3030',
+      enableRss: true,
+      enableAutomaticSearch: true,
+      enableInteractiveSearch: true,
+      enableAnimeStandardSearch: false,
+      isEnabled: true,
+      priority: 25,
+      minimumAge: 0,
+      retention: 0,
+      maximumSize: 0,
+      additionalSettings: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }
+    const indexerB = {
+      ...indexerA,
+      id: 43,
+      name: 'Indexer B',
+      url: 'https://indexer-b.example.test',
+      apiKey: '',
+    }
+
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({ editingIndexer: indexerA })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+
+    await wrapper.setProps({ editingIndexer: indexerB })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+
+    await wrapper.setProps({ editingIndexer: { ...indexerA } })
+    await wrapper.vm.$nextTick()
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+
+    await wrapper.setProps({ visible: false })
+    await wrapper.vm.$nextTick()
+    await wrapper.setProps({ visible: true })
+    await wrapper.vm.$nextTick()
+    await wrapper.find('#url').setValue('https://indexer-a.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+    wrapper.unmount()
+  })
+
   it('restores the REDACTED mam_id when the URL is reverted after a watcher clear', async () => {
     const wrapper = mount(IndexerFormModal, {
       attachTo: document.body,

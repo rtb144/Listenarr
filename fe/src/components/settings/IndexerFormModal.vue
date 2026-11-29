@@ -326,6 +326,8 @@ const toast = useToast()
 
 const saving = ref(false)
 const testing = ref(false)
+const watcherClearedApiKey = ref(false)
+const watcherClearedMamId = ref(false)
 
 // MyAnonamouse authentication field
 const mamId = ref('')
@@ -400,6 +402,8 @@ const buildIndexerPayload = (): IndexerPayload => {
 watch(
   () => props.editingIndexer,
   (newIndexer) => {
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
     if (newIndexer) {
       formData.value = {
         name: newIndexer.name,
@@ -622,8 +626,13 @@ const secretReentryRequired = computed(() => {
   return !matchesStoredIndexer(formData.value.url, formData.value.implementation)
 })
 
-const watcherClearedApiKey = ref(false)
-const watcherClearedMamId = ref(false)
+watch(
+  () => props.visible,
+  () => {
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
+  },
+)
 
 watch(
   () => [formData.value.url, formData.value.implementation] as const,
