@@ -251,28 +251,20 @@ public static class ApiResponseRedactor
 
     /// <summary>
     /// Walk the JSON value the merger copies back for a REDACTED property.
-    /// Nested objects and arrays are included; secret-named keys are matched
-    /// case-insensitively.
+    /// Sensitivity on <paramref name="propertyName"/> is inherited by nested
+    /// objects and arrays, including string array items.
     /// </summary>
     private static void CollectPreservedSecretNamesFromRestored(
         string propertyName,
         JsonElement restored,
         List<string> names)
     {
-        if (restored.ValueKind == JsonValueKind.String)
-        {
-            if (IsSensitiveKey(propertyName)
-                && !string.IsNullOrWhiteSpace(restored.GetString())
-                && !IsRedactedSentinel(restored.GetString()))
-            {
-                names.Add(SecretLabel(propertyName));
-            }
-
-            return;
-        }
-
         var nested = new List<(string Label, string Value)>();
-        CollectSensitiveSecrets(restored, nested);
+        CollectSensitiveSecrets(
+            restored,
+            nested,
+            inheritSensitive: IsSensitiveKey(propertyName),
+            inheritKey: propertyName);
         foreach (var secret in nested)
         {
             names.Add(secret.Label);
@@ -290,7 +282,7 @@ public static class ApiResponseRedactor
         try
         {
             using var doc = JsonDocument.Parse(json);
-            CollectSensitiveSecrets(doc.RootElement, results);
+            CollectSensitiveSecrets(doc.RootElement, results, inheritSensitive: false, inheritKey: null);
         }
         catch (JsonException)
         {
@@ -300,22 +292,31 @@ public static class ApiResponseRedactor
         return results;
     }
 
-    private static void CollectSensitiveSecrets(JsonElement element, List<(string Label, string Value)> results)
+    private static void CollectSensitiveSecrets(
+        JsonElement element,
+        List<(string Label, string Value)> results,
+        bool inheritSensitive,
+        string? inheritKey)
     {
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            TryAddSensitiveString(inheritKey, element.GetString(), inheritSensitive, results);
+            return;
+        }
+
         if (element.ValueKind == JsonValueKind.Object)
         {
             foreach (var prop in element.EnumerateObject())
             {
-                if (prop.Value.ValueKind == JsonValueKind.String
-                    && IsSensitiveKey(prop.Name)
-                    && !string.IsNullOrWhiteSpace(prop.Value.GetString())
-                    && !IsRedactedSentinel(prop.Value.GetString()))
+                var childSensitive = inheritSensitive || IsSensitiveKey(prop.Name);
+                var childKey = IsSensitiveKey(prop.Name) ? prop.Name : inheritKey ?? prop.Name;
+                if (prop.Value.ValueKind == JsonValueKind.String)
                 {
-                    results.Add((SecretLabel(prop.Name), prop.Value.GetString()!));
+                    TryAddSensitiveString(childKey, prop.Value.GetString(), childSensitive, results);
                 }
                 else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    CollectSensitiveSecrets(prop.Value, results);
+                    CollectSensitiveSecrets(prop.Value, results, childSensitive, childKey);
                 }
             }
 
@@ -326,9 +327,26 @@ public static class ApiResponseRedactor
         {
             foreach (var item in element.EnumerateArray())
             {
-                CollectSensitiveSecrets(item, results);
+                CollectSensitiveSecrets(item, results, inheritSensitive, inheritKey);
             }
         }
+    }
+
+    private static void TryAddSensitiveString(
+        string? key,
+        string? value,
+        bool sensitive,
+        List<(string Label, string Value)> results)
+    {
+        if (!sensitive
+            || string.IsNullOrWhiteSpace(key)
+            || string.IsNullOrWhiteSpace(value)
+            || IsRedactedSentinel(value))
+        {
+            return;
+        }
+
+        results.Add((SecretLabel(key), value));
     }
 
     private static string SecretLabel(string key)

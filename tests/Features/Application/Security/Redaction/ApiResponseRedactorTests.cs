@@ -193,6 +193,26 @@ public sealed class ApiResponseRedactorTests : BaseTests
             """{"outer":"REDACTED"}"""));
     }
 
+    [Fact]
+    public void GetPreservedSecretNames_RedactedSensitiveNamedObject_FindsNestedLeaf()
+    {
+        const string existing = """{"cookies":{"session":"abc123"}}""";
+        const string incoming = """{"cookies":"REDACTED"}""";
+
+        Assert.Equal(["cookie"], ApiResponseRedactor.GetPreservedSecretNames(existing, incoming));
+        Assert.True(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(existing, incoming));
+    }
+
+    [Fact]
+    public void GetPreservedSecretNames_RedactedSensitiveNamedArray_FindsStringItems()
+    {
+        const string existing = """{"tokens":["a","b"]}""";
+        const string incoming = """{"tokens":"REDACTED"}""";
+
+        Assert.Equal(["token"], ApiResponseRedactor.GetPreservedSecretNames(existing, incoming));
+        Assert.True(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(existing, incoming));
+    }
+
     private static HashSet<string> SensitiveValues(string? json)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);
