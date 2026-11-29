@@ -306,6 +306,49 @@ describe('IndexerFormModal', () => {
     wrapper.unmount()
   })
 
+  it('restores the REDACTED API key when the URL is reverted to the stored endpoint', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+
+    await wrapper.find('#url').setValue('https://indexer.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('REDACTED')
+    expect(wrapper.find('[data-testid="secret-reentry-hint"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('surfaces the indexer update validation error when the API rejects REDACTED on a URL change', async () => {
     vi.mocked(updateIndexer).mockRejectedValue({
       message: 'API error: 400',

@@ -188,6 +188,87 @@ public static class ApiResponseRedactor
         }
     }
 
+    /// <summary>
+    /// True when <see cref="MergeAdditionalSettings"/> would keep stored sensitive
+    /// values (mam_id, cookie, token, and similar) from <paramref name="existingJson"/>.
+    /// Null, empty, or whole-string REDACTED incoming JSON keeps the entire stored blob.
+    /// Per-property REDACTED values keep the matching stored secret.
+    /// </summary>
+    public static bool MergeWouldPreserveStoredSecrets(string? existingJson, string? incomingJson)
+    {
+        if (!HasStoredSensitiveSecrets(existingJson))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(incomingJson) || incomingJson == RedactedValue)
+        {
+            return true;
+        }
+
+        try
+        {
+            using var incomingDoc = JsonDocument.Parse(incomingJson);
+            if (incomingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            using var existingDoc = JsonDocument.Parse(existingJson!);
+            if (existingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var prop in incomingDoc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String
+                    || !IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets: false)
+                    || !existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue)
+                    || existingValue.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(existingValue.GetString()))
+                {
+                    continue;
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasStoredSensitiveSecrets(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json == RedactedValue)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            return doc.RootElement.EnumerateObject().Any(prop =>
+                IsSensitiveKey(prop.Name)
+                && prop.Value.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(prop.Value.GetString())
+                && !IsRedactedSentinel(prop.Value.GetString()));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     public static object ToDownloadClientSummaryResponse(DownloadClientConfiguration config)
     {
         return new

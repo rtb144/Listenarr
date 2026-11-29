@@ -55,4 +55,23 @@ public sealed class ApiResponseRedactorTests : BaseTests
         Assert.Contains("\"mam_id\":\"stored-mam-id\"", merged);
         Assert.Contains("\"filter\":\"VIP\"", merged);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("REDACTED")]
+    public void MergeWouldPreserveStoredSecrets_OmittedIncoming_IsTrue(string? incoming)
+    {
+        Assert.True(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+            """{"mam_id":"stored-mam-id"}""",
+            incoming));
+    }
+
+    [Fact]
+    public void MergeWouldPreserveStoredSecrets_EmptyMamIdField_IsFalse()
+    {
+        Assert.False(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+            """{"mam_id":"stored-mam-id"}""",
+            """{"mam_id":""}"""));
+    }
 }

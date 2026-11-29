@@ -528,6 +528,8 @@ const parseApiErrorMessage = (error: unknown, fallback: string) => {
   return err?.message || fallback
 }
 
+// Matches IndexerUrlNormalizer.AreEquivalentEndpoints: scheme/host ignore-case,
+// path case-sensitive, trailing slashes ignored.
 const endpointsMatch = (left?: string | null, right?: string | null) => {
   const parse = (value?: string | null) => {
     const raw = (value ?? '').trim()
@@ -551,25 +553,50 @@ const endpointsMatch = (left?: string | null, right?: string | null) => {
   )
 }
 
-const secretReentryRequired = computed(() => {
+// Same rule as IndexerDraftSecretMerger.MatchesStoredIndexer.
+const matchesStoredIndexer = (url?: string | null, implementation?: string | null) => {
   const editing = props.editingIndexer
   if (!editing) return false
   return (
-    !endpointsMatch(formData.value.url, editing.url) ||
-    (formData.value.implementation ?? '').trim().toLowerCase() !==
-      (editing.implementation ?? '').trim().toLowerCase()
+    endpointsMatch(url, editing.url) &&
+    (implementation ?? '').trim().toLowerCase() === (editing.implementation ?? '').trim().toLowerCase()
   )
+}
+
+const secretReentryRequired = computed(
+  () => !matchesStoredIndexer(formData.value.url, formData.value.implementation),
+)
+
+const storedApiKeyWasRedacted = computed(() => props.editingIndexer?.apiKey === 'REDACTED')
+
+const storedMamIdWasRedacted = computed(() => {
+  const raw = props.editingIndexer?.additionalSettings
+  if (!raw) return false
+  try {
+    const settings = JSON.parse(raw) as { mam_id?: string }
+    return settings.mam_id === 'REDACTED'
+  } catch {
+    return false
+  }
 })
 
 watch(
   () => [formData.value.url, formData.value.implementation] as const,
   () => {
-    if (!secretReentryRequired.value) return
-    if (formData.value.apiKey === 'REDACTED') {
-      formData.value.apiKey = ''
+    if (secretReentryRequired.value) {
+      if (formData.value.apiKey === 'REDACTED') {
+        formData.value.apiKey = ''
+      }
+      if (mamId.value === 'REDACTED') {
+        mamId.value = ''
+      }
+      return
     }
-    if (mamId.value === 'REDACTED') {
-      mamId.value = ''
+    if (formData.value.apiKey === '' && storedApiKeyWasRedacted.value) {
+      formData.value.apiKey = 'REDACTED'
+    }
+    if (mamId.value === '' && storedMamIdWasRedacted.value) {
+      mamId.value = 'REDACTED'
     }
   },
 )
@@ -584,11 +611,7 @@ const testConnection = async () => {
       payload.apiKey = ''
     }
     const editing = props.editingIndexer
-    const sameEndpoint =
-      !!editing &&
-      endpointsMatch(payload.url, editing.url) &&
-      (payload.implementation || '').trim().toLowerCase() ===
-        (editing.implementation || '').trim().toLowerCase()
+    const sameEndpoint = matchesStoredIndexer(payload.url, payload.implementation)
     const needsStoredApiKey =
       isUnchangedSecret(formData.value.apiKey) &&
       payload.implementation !== 'MyAnonamouse' &&

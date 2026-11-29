@@ -267,6 +267,15 @@ namespace Listenarr.Api.Features.Indexers
         /// </summary>
         /// <param name="id">Indexer ID.</param>
         /// <param name="indexer">Updated indexer configuration.</param>
+        /// <remarks>
+        /// The literal <c>REDACTED</c> means "keep the stored secret" only when the
+        /// URL and implementation still match the saved row (scheme and host
+        /// case-insensitive, path case-sensitive, trailing slashes ignored).
+        /// If the destination changed, a REDACTED API key, a REDACTED mam_id/cookie/token,
+        /// or AdditionalSettings that is null, empty, or the whole string REDACTED
+        /// is rejected with 400; re-enter the secrets. An empty field still clears
+        /// that secret. A newly typed value is saved.
+        /// </remarks>
         [HttpPut("{id}")]
         public async Task<IActionResult> Update(int id, [FromBody] Indexer indexer)
         {

@@ -49,8 +49,7 @@ namespace Listenarr.Api.Features.Indexers
         /// <paramref name="stored"/>: equivalent URL (scheme/host case-insensitive, path
         /// case-sensitive, trailing slashes ignored) and the same implementation.
         /// Reusing a stored API key or mam_id without this check would send the real
-        /// secret to a URL the caller chose (Listenarrs/Listenarr issue tracking on the
-        /// fork: rtb144/Listenarr#2).
+        /// secret to a URL the caller chose (rtb144/Listenarr#2).
         /// </summary>
         public static bool MatchesStoredIndexer(Indexer incoming, Indexer stored)
         {

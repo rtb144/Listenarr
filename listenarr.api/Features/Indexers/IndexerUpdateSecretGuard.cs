@@ -8,8 +8,6 @@
  * (at your option) any later version.
  */
 
-using System.Text.Json;
-
 namespace Listenarr.Api.Features.Indexers
 {
     internal static class IndexerUpdateSecretGuard
@@ -20,16 +18,24 @@ namespace Listenarr.Api.Features.Indexers
         public const string MamIdReentryMessage =
             "Re-enter the mam_id. The indexer URL or implementation changed, so the stored secret cannot be kept.";
 
+        public const string AdditionalSecretsReentryMessage =
+            "Re-enter the indexer secrets. The indexer URL or implementation changed, so stored secrets cannot be kept.";
+
         /// <summary>
-        /// Rejects an Update that would keep a stored secret (the form sent the
-        /// <c>REDACTED</c> sentinel) while pointing the indexer at a different
-        /// endpoint or implementation.
+        /// Rejects an Update that would keep a stored secret while pointing the
+        /// indexer at a different endpoint or implementation.
         ///
         /// Keeping the DB key in that case pairs it with a URL the caller chose.
         /// The next search or Test then sends the real secret to that destination.
         /// Equivalence uses the same rule as TestDraft:
         /// <see cref="IndexerDraftSecretMerger.MatchesStoredIndexer"/>.
-        /// Empty incoming secrets still clear; a newly typed secret is saved.
+        ///
+        /// A <c>REDACTED</c> API key, a <c>REDACTED</c> mam_id/cookie/token field,
+        /// or AdditionalSettings that is null, empty, or the whole-string
+        /// <c>REDACTED</c> (all of which make
+        /// <see cref="ApiResponseRedactor.MergeAdditionalSettings"/> keep stored
+        /// secrets) is rejected when the destination changed. Empty per-field
+        /// values still clear; a newly typed secret is saved.
         /// See rtb144/Listenarr#2.
         /// </summary>
         public static bool TryRejectRedactedSecretOnDestinationChange(
@@ -49,35 +55,56 @@ namespace Listenarr.Api.Features.Indexers
                 return true;
             }
 
-            if (IncomingMamIdIsRedacted(incoming.AdditionalSettings))
+            if (!ApiResponseRedactor.MergeWouldPreserveStoredSecrets(
+                    stored.AdditionalSettings,
+                    incoming.AdditionalSettings))
             {
-                message = MamIdReentryMessage;
-                return true;
+                return false;
             }
 
-            return false;
+            message = IncomingMamIdIsRedacted(incoming.AdditionalSettings)
+                      || StoredHasMamId(stored.AdditionalSettings)
+                ? MamIdReentryMessage
+                : AdditionalSecretsReentryMessage;
+            return true;
         }
 
         private static bool IncomingMamIdIsRedacted(string? additionalSettings)
         {
-            if (string.IsNullOrWhiteSpace(additionalSettings))
+            return TryReadMamId(additionalSettings, out var mamId)
+                   && ApiResponseRedactor.IsRedactedSentinel(mamId);
+        }
+
+        private static bool StoredHasMamId(string? additionalSettings)
+        {
+            return TryReadMamId(additionalSettings, out var mamId)
+                   && !string.IsNullOrWhiteSpace(mamId)
+                   && !ApiResponseRedactor.IsRedactedSentinel(mamId);
+        }
+
+        private static bool TryReadMamId(string? additionalSettings, out string? mamId)
+        {
+            mamId = null;
+            if (string.IsNullOrWhiteSpace(additionalSettings)
+                || ApiResponseRedactor.IsRedactedSentinel(additionalSettings))
             {
                 return false;
             }
 
             try
             {
-                using var doc = JsonDocument.Parse(additionalSettings);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                using var doc = System.Text.Json.JsonDocument.Parse(additionalSettings);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
+                    || !doc.RootElement.TryGetProperty("mam_id", out var mam)
+                    || mam.ValueKind != System.Text.Json.JsonValueKind.String)
                 {
                     return false;
                 }
 
-                return doc.RootElement.TryGetProperty("mam_id", out var mamId)
-                       && mamId.ValueKind == JsonValueKind.String
-                       && ApiResponseRedactor.IsRedactedSentinel(mamId.GetString());
+                mamId = mam.GetString();
+                return true;
             }
-            catch (JsonException)
+            catch (System.Text.Json.JsonException)
             {
                 return false;
             }
