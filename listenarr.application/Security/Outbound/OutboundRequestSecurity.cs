@@ -164,9 +164,12 @@ public static class OutboundRequestSecurity
                 throw new InvalidOperationException("Blocked outbound URL: DNS resolved to private or loopback address");
             }
 
+            // Dispose the previous redirect response before hop validation so a refused
+            // hop does not leave the connection held until GC (ResponseHeadersRead paths).
+            response?.Dispose();
+            response = null;
             validateHop?.Invoke(previousHop, currentUri);
 
-            response?.Dispose();
             using var request = requestFactory(currentUri);
             response = await noRedirectClient.SendAsync(request, completionOption, cancellationToken);
 

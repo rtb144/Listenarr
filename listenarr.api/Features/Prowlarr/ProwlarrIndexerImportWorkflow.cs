@@ -86,7 +86,10 @@ namespace Listenarr.Api.Features.Prowlarr
             }
             catch (ProwlarrRedirectRejectedException ex)
             {
-                _logger.LogWarning(ex, "Prowlarr request rejected for {Url}", LogRedaction.SanitizeUrl(baseUrl));
+                _logger.LogWarning(
+                    ex,
+                    "Prowlarr request rejected for {Url}. The API key was not forwarded.",
+                    LogRedaction.SanitizeUrl(baseUrl));
                 return ProwlarrIndexerImportWorkflowResult.UpstreamError(
                     ex.Message,
                     StatusCodes.Status502BadGateway);
@@ -138,8 +141,7 @@ namespace Listenarr.Api.Features.Prowlarr
                 {
                     _logger.LogWarning(
                         ex,
-                        "Prowlarr tag lookup redirect was refused ({Reason}) for {Url}",
-                        ex.Message,
+                        "Prowlarr tag lookup redirect was refused for {Url}. The API key was not forwarded.",
                         LogRedaction.SanitizeUrl(baseUrl));
                     return ProwlarrIndexerImportWorkflowResult.UpstreamError(
                         $"Prowlarr tag lookup redirect was refused ({ex.Message}).",
