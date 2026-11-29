@@ -530,14 +530,56 @@ const parseApiErrorMessage = (error: unknown, fallback: string) => {
     return fallback
   }
 
-  const record = parsed as { message?: unknown; error?: unknown }
+  const record = parsed as {
+    message?: unknown
+    error?: unknown
+    title?: unknown
+    errors?: unknown
+  }
   if (typeof record.message === 'string' && record.message.trim()) {
     return record.message
   }
   if (typeof record.error === 'string' && record.error.trim()) {
     return record.error
   }
+
+  const problemErrors = formatProblemDetailsErrors(record.errors)
+  const title = typeof record.title === 'string' ? record.title.trim() : ''
+  if (title && problemErrors) {
+    return `${title}: ${problemErrors}`
+  }
+  if (title) {
+    return title
+  }
+  if (problemErrors) {
+    return problemErrors
+  }
   return fallback
+}
+
+const formatProblemDetailsErrors = (errors: unknown): string => {
+  if (errors == null) return ''
+  if (typeof errors === 'string' && errors.trim()) return errors.trim()
+  if (Array.isArray(errors)) {
+    return errors
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .join('; ')
+  }
+  if (typeof errors !== 'object') return ''
+
+  const parts: string[] = []
+  for (const value of Object.values(errors as Record<string, unknown>)) {
+    if (typeof value === 'string' && value.trim()) {
+      parts.push(value.trim())
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string' && item.trim()) {
+          parts.push(item.trim())
+        }
+      }
+    }
+  }
+  return parts.join('; ')
 }
 
 // Matches IndexerUrlNormalizer.AreEquivalentEndpoints: scheme/host ignore-case,
@@ -610,6 +652,24 @@ watch(
     }
     watcherClearedApiKey.value = false
     watcherClearedMamId.value = false
+  },
+)
+
+watch(
+  () => formData.value.apiKey,
+  (value) => {
+    if (watcherClearedApiKey.value && value !== '') {
+      watcherClearedApiKey.value = false
+    }
+  },
+)
+
+watch(
+  () => mamId.value,
+  (value) => {
+    if (watcherClearedMamId.value && value !== '') {
+      watcherClearedMamId.value = false
+    }
   },
 )
 

@@ -189,16 +189,17 @@ public static class ApiResponseRedactor
     }
 
     /// <summary>
-    /// True when <see cref="MergeAdditionalSettings"/> would keep at least one stored
-    /// sensitive value in its output. The guard is derived from the merge result so
-    /// nested objects, case-variant keys, and non-object input follow the merger.
+    /// True when Update would keep a stored sensitive value because the incoming
+    /// payload used a keep-sentinel (omitted blob or per-property REDACTED), not
+    /// because a newly typed value happens to equal the stored secret.
     /// </summary>
     public static bool MergeWouldPreserveStoredSecrets(string? existingJson, string? incomingJson)
         => GetPreservedSecretNames(existingJson, incomingJson).Count > 0;
 
     /// <summary>
-    /// Labels of stored sensitive fields (mam_id, cookie, token, …) whose values
-    /// still appear in the <see cref="MergeAdditionalSettings"/> output.
+    /// Labels of stored sensitive fields kept because the incoming payload used a
+    /// keep-sentinel (omitted/empty/whole-string REDACTED, or a per-property REDACTED
+    /// value). Re-typing the same secret is not a sentinel and is not listed.
     /// </summary>
     public static IReadOnlyList<string> GetPreservedSecretNames(string? existingJson, string? incomingJson)
     {
@@ -208,16 +209,48 @@ public static class ApiResponseRedactor
             return Array.Empty<string>();
         }
 
-        var merged = MergeAdditionalSettings(existingJson, incomingJson);
-        var mergedValues = CollectSensitiveSecrets(merged)
-            .Select(secret => secret.Value)
-            .ToHashSet(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(incomingJson) || incomingJson == RedactedValue)
+        {
+            return stored.Select(secret => secret.Label).Distinct(StringComparer.Ordinal).ToArray();
+        }
 
-        return stored
-            .Where(secret => mergedValues.Contains(secret.Value))
-            .Select(secret => secret.Label)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
+        try
+        {
+            using var incomingDoc = JsonDocument.Parse(incomingJson);
+            if (incomingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return Array.Empty<string>();
+            }
+
+            using var existingDoc = JsonDocument.Parse(existingJson!);
+            if (existingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new List<string>();
+            foreach (var prop in incomingDoc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String
+                    || !IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets: false)
+                    || !existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue)
+                    || existingValue.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(existingValue.GetString())
+                    || IsRedactedSentinel(existingValue.GetString())
+                    || !IsSensitiveKey(prop.Name))
+                {
+                    continue;
+                }
+
+                names.Add(SecretLabel(prop.Name));
+            }
+
+            return names.Distinct(StringComparer.Ordinal).ToArray();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>();
+        }
     }
 
     private static List<(string Label, string Value)> CollectSensitiveSecrets(string? json)

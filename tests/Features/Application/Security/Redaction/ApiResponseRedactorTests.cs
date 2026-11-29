@@ -134,6 +134,18 @@ public sealed class ApiResponseRedactorTests : BaseTests
         Assert.Equal(["cookie"], names);
     }
 
+    [Theory]
+    [InlineData("""{"mam_id":"stored-mam-id"}""", """{"mam_id":"stored-mam-id"}""")]
+    [InlineData("""{"cookie":"stored-cookie"}""", """{"cookie":"stored-cookie"}""")]
+    [InlineData("""{"token":"stored-token"}""", """{"token":"stored-token"}""")]
+    public void GetPreservedSecretNames_RetypedSameSecret_IsNotAKeepSentinel(
+        string existing,
+        string incoming)
+    {
+        Assert.Empty(ApiResponseRedactor.GetPreservedSecretNames(existing, incoming));
+        Assert.False(ApiResponseRedactor.MergeWouldPreserveStoredSecrets(existing, incoming));
+    }
+
     private static HashSet<string> SensitiveValues(string? json)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);

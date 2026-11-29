@@ -527,6 +527,33 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
     }
 
     [Theory]
+    [InlineData("mam_id", "stored-mam-id")]
+    [InlineData("cookie", "stored-cookie")]
+    [InlineData("token", "stored-token")]
+    public async Task Update_WhenSecretIsRetypedSameAndUrlChanges_Saves(
+        string field,
+        string value)
+    {
+        var stored = await SaveMamAsync($$"""{"{{field}}":"{{value}}"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithAdditionalSettingsJson($$"""{"{{field}}":"{{value}}"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains($"\"{field}\":\"{value}\"", updated.AdditionalSettings);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]

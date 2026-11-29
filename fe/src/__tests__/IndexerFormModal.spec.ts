@@ -395,6 +395,55 @@ describe('IndexerFormModal', () => {
     wrapper.unmount()
   })
 
+  it('does not restore REDACTED after the user types then clears the API key following a watcher clear', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'Test Indexer',
+        type: 'Usenet',
+        implementation: 'Newznab',
+        url: 'https://indexer.example.test',
+        apiKey: 'REDACTED',
+        categories: '3030',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+
+    const pwdInput = wrapper.findComponent({ name: 'PasswordInput' }).find('input')
+    await pwdInput.setValue('replacement-key')
+    await wrapper.vm.$nextTick()
+    await pwdInput.setValue('')
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://indexer.example.test')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.findComponent({ name: 'PasswordInput' }).props('modelValue')).toBe('')
+    wrapper.unmount()
+  })
+
   it('restores the REDACTED mam_id when the URL is reverted after a watcher clear', async () => {
     const wrapper = mount(IndexerFormModal, {
       attachTo: document.body,
@@ -481,6 +530,54 @@ describe('IndexerFormModal', () => {
     wrapper.unmount()
   })
 
+  it('does not restore REDACTED after the user types then clears mam_id following a watcher clear', async () => {
+    const wrapper = mount(IndexerFormModal, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: { visible: true, editingIndexer: null },
+    })
+
+    await wrapper.setProps({
+      editingIndexer: {
+        id: 42,
+        name: 'mam',
+        type: 'Torrent',
+        implementation: 'MyAnonamouse',
+        url: 'https://www.myanonamouse.net',
+        apiKey: '',
+        categories: '',
+        enableRss: true,
+        enableAutomaticSearch: true,
+        enableInteractiveSearch: true,
+        enableAnimeStandardSearch: false,
+        isEnabled: true,
+        priority: 25,
+        minimumAge: 0,
+        retention: 0,
+        maximumSize: 0,
+        additionalSettings: JSON.stringify({ mam_id: 'REDACTED' }),
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://attacker.example.test')
+    await wrapper.vm.$nextTick()
+    expect((wrapper.find('#mam-id').element as HTMLInputElement).value).toBe('')
+
+    await wrapper.find('#mam-id').setValue('replacement-mam')
+    await wrapper.vm.$nextTick()
+    await wrapper.find('#mam-id').setValue('')
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('#url').setValue('https://www.myanonamouse.net')
+    await wrapper.vm.$nextTick()
+
+    expect((wrapper.find('#mam-id').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
   it('does not show the secret re-entry hint on the create form', async () => {
     const wrapper = mount(IndexerFormModal, {
       attachTo: document.body,
@@ -554,6 +651,20 @@ describe('IndexerFormModal', () => {
     expect(parse({ body: JSON.stringify({ message: 'typed' }) }, 'Failed to save indexer')).toBe(
       'typed',
     )
+    expect(
+      parse(
+        {
+          body: JSON.stringify({
+            title: 'One or more validation errors occurred.',
+            errors: { Url: ['The Url field is required.'] },
+          }),
+        },
+        'Failed to save indexer',
+      ),
+    ).toBe('One or more validation errors occurred.: The Url field is required.')
+    expect(
+      parse({ body: JSON.stringify({ title: 'Conflict' }) }, 'Failed to save indexer'),
+    ).toBe('Conflict')
     wrapper.unmount()
   })
 
