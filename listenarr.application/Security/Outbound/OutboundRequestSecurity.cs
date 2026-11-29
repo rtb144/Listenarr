@@ -154,6 +154,10 @@ public static class OutboundRequestSecurity
 
         for (var redirectCount = 0; redirectCount <= maxRedirects; redirectCount++)
         {
+            // Drop the previous redirect response before URI/DNS/hop checks so a refused
+            // next hop does not leave the connection held until GC (ResponseHeadersRead).
+            DisposeResponse(ref response);
+
             if (!TryValidateExternalHttpUri(currentUri, out var uriValidationReason, allowPrivateTargets))
             {
                 throw new InvalidOperationException($"Blocked outbound URL: {uriValidationReason}");
@@ -164,10 +168,6 @@ public static class OutboundRequestSecurity
                 throw new InvalidOperationException("Blocked outbound URL: DNS resolved to private or loopback address");
             }
 
-            // Dispose the previous redirect response before hop validation so a refused
-            // hop does not leave the connection held until GC (ResponseHeadersRead paths).
-            response?.Dispose();
-            response = null;
             validateHop?.Invoke(previousHop, currentUri);
 
             using var request = requestFactory(currentUri);

@@ -205,6 +205,37 @@ public sealed class OutboundRequestSecurityRedirectTests : BaseTests
         Assert.True(okResponse.WasDisposed);
     }
 
+    [Fact]
+    public async Task SendWithValidatedRedirectsAsync_WhenNextHopDnsFails_DisposesPreviousResponse()
+    {
+        var first = new Uri("http://8.8.8.8/start");
+        var dnsFailUri = new Uri("http://no-such-host.invalid/next");
+        var redirectResponse = new TrackingResponse(HttpStatusCode.Redirect)
+        {
+            Headers = { Location = dnsFailUri }
+        };
+        var factoryUris = new List<Uri>();
+
+        using var handler = new ScriptedHandler(redirectResponse);
+        using var client = new HttpClient(handler);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OutboundRequestSecurity.SendWithValidatedRedirectsAsync(
+                uri =>
+                {
+                    factoryUris.Add(uri);
+                    return new HttpRequestMessage(HttpMethod.Get, uri);
+                },
+                first,
+                client,
+                NullLogger.Instance,
+                allowPrivateTargets: false));
+
+        Assert.Contains("DNS", ex.Message, StringComparison.Ordinal);
+        Assert.True(redirectResponse.WasDisposed);
+        Assert.Equal([first], factoryUris);
+    }
+
     private sealed class TrackingResponse : HttpResponseMessage
     {
         public TrackingResponse(HttpStatusCode statusCode)
