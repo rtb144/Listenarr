@@ -176,10 +176,14 @@ namespace Listenarr.Api.Features.Prowlarr
         }
     }
 
+    /// <summary>
+    /// Thrown when a Prowlarr redirect hop is refused. <see cref="Exception.Message"/>
+    /// is only the rejection reason (for example <c>cross-host redirect</c>), never a Location URL.
+    /// </summary>
     internal sealed class ProwlarrRedirectRejectedException : InvalidOperationException
     {
-        public ProwlarrRedirectRejectedException(string message)
-            : base(message)
+        public ProwlarrRedirectRejectedException(string reason)
+            : base(reason)
         {
         }
     }

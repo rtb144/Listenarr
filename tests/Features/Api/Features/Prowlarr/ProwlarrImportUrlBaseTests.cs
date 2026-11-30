@@ -13,6 +13,7 @@ using Listenarr.Api.Dtos;
 using Listenarr.Tests.Common;
 using Listenarr.Tests.Mocks.Indexers;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Listenarr.Tests.Features.Api.Features.Prowlarr;
 
@@ -160,8 +161,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("cross-host", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
@@ -187,8 +189,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         Assert.DoesNotContain(
@@ -240,8 +243,9 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
         var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
-        Assert.Contains("rejected", body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("scheme-downgrade", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheme-downgrade redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", body, StringComparison.Ordinal);
         Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
         Assert.Empty(await _indexerRepository.GetAllAsync());
         var history = mock.RequestHistory;
@@ -312,5 +316,190 @@ public sealed class ProwlarrImportUrlBaseTests : BaseTests
         Assert.DoesNotContain(
             mock.RequestHistory,
             request => request.RequestUri.AbsolutePath.Contains("/prowlarr/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_SurfacesRedirectReason()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson(@"192\.168\.1\.10:9696/api/v1/indexer$", TaggedIndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        mock.RespondJson(@"192\.168\.1\.11:9696/api/v1/tag$", TagPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("tag lookup redirect was refused", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("tags required for tag-filtered import", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("http://", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("prowlarr-test-key", body, StringComparison.Ordinal);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.Host == "192.168.1.11");
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_FailsEvenWhenPayloadDoesNotNeedTagMap()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson(@"192\.168\.1\.10:9696/api/v1/indexer$", IndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        mock.RespondJson(@"192\.168\.1\.11:9696/api/v1/tag$", TagPayload);
+
+        var result = await MockUtils.CreateIndexersController(_provider, mock).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal((int)HttpStatusCode.BadGateway, objectResult.StatusCode);
+        var body = System.Text.Json.JsonSerializer.Serialize(objectResult.Value);
+        Assert.Contains("tag lookup redirect was refused", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cross-host redirect", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("tags required for tag-filtered import", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await _indexerRepository.GetAllAsync());
+        Assert.DoesNotContain(
+            mock.RequestHistory,
+            request => request.RequestUri.Host == "192.168.1.11");
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_LogsApiKeyHintOnce()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.RespondJson(@"192\.168\.1\.10:9696/api/v1/indexer$", TaggedIndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        var logger = new CapturingLogger();
+        var result = await CreateController(mock, logger).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        Assert.Equal((int)HttpStatusCode.BadGateway, Assert.IsType<ObjectResult>(result).StatusCode);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains("tag lookup redirect was refused", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("The API key was not forwarded.", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("cross-host redirect", warning.Message, StringComparison.Ordinal);
+        Assert.Equal("cross-host redirect", warning.Exception?.Message);
+        Assert.Equal(1, CountOccurrences(warning.Message + "\n" + warning.Exception?.Message, "cross-host redirect"));
+        Assert.DoesNotContain("prowlarr-test-key", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenTagLookupRedirectIsRefused_LogsDiscoveredBaseUrl()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "/prowlarr/api/v1/indexer");
+        mock.RespondJson(@"192\.168\.1\.10:9696/prowlarr/api/v1/indexer$", TaggedIndexerPayload);
+        mock.Redirect(@"192\.168\.1\.10:9696/prowlarr/api/v1/tag", "http://192.168.1.11:9696/api/v1/tag");
+        var logger = new CapturingLogger();
+        var result = await CreateController(mock, logger).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key",
+                TagFilter = "audiobooks"
+            });
+
+        Assert.Equal((int)HttpStatusCode.BadGateway, Assert.IsType<ObjectResult>(result).StatusCode);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains("/prowlarr", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("192.168.1.11", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("prowlarr-test-key", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ImportFromProwlarr_WhenIndexerRedirectIsRefused_LogsApiKeyHint()
+    {
+        var mock = new IndexerHttpApiMock();
+        mock.Redirect(@"192\.168\.1\.10:9696/api/v1/indexer$", "http://192.168.1.11:9696/api/v1/indexer");
+        var logger = new CapturingLogger();
+        var result = await CreateController(mock, logger).ImportFromProwlarr(
+            new ProwlarrImportRequestDto
+            {
+                Url = "http://192.168.1.10",
+                Port = 9696,
+                ApiKey = "prowlarr-test-key"
+            });
+
+        Assert.Equal((int)HttpStatusCode.BadGateway, Assert.IsType<ObjectResult>(result).StatusCode);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains("Prowlarr request rejected", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("The API key was not forwarded.", warning.Message, StringComparison.Ordinal);
+        Assert.Equal("cross-host redirect", warning.Exception?.Message);
+        Assert.DoesNotContain("prowlarr-test-key", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.168.1.11", warning.Message, StringComparison.Ordinal);
+    }
+
+    private IndexersController CreateController(IndexerHttpApiMock mock, CapturingLogger logger)
+    {
+        var httpClient = new HttpClient(mock);
+        var workflow = new ProwlarrIndexerImportWorkflow(
+            _indexerRepository,
+            _provider.GetRequiredService<IConfigurationService>(),
+            httpClient,
+            logger);
+        return new IndexersController(
+            _indexerRepository,
+            NullLogger<IndexersController>.Instance,
+            httpClient,
+            _provider.GetRequiredService<IConfigurationService>(),
+            prowlarrImportWorkflow: workflow);
+    }
+
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += needle.Length;
+        }
+
+        return count;
+    }
+
+    private sealed class CapturingLogger : ILogger<ProwlarrIndexerImportWorkflow>
+    {
+        private readonly List<(LogLevel Level, string Message, Exception? Exception)> _entries = [];
+
+        public IReadOnlyList<(string Message, Exception? Exception)> Warnings =>
+            _entries
+                .Where(entry => entry.Level == LogLevel.Warning)
+                .Select(entry => (entry.Message, entry.Exception))
+                .ToList();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            _entries.Add((logLevel, formatter(state, exception), exception));
     }
 }
