@@ -188,6 +188,181 @@ public static class ApiResponseRedactor
         }
     }
 
+    /// <summary>
+    /// True when Update would keep a stored sensitive value because the incoming
+    /// payload used a keep-sentinel (omitted blob or per-property REDACTED), not
+    /// because a newly typed value happens to equal the stored secret.
+    /// </summary>
+    public static bool MergeWouldPreserveStoredSecrets(string? existingJson, string? incomingJson)
+        => GetPreservedSecretNames(existingJson, incomingJson).Count > 0;
+
+    /// <summary>
+    /// Labels of stored sensitive fields kept because the incoming payload used a
+    /// keep-sentinel (omitted/empty/whole-string REDACTED, or a per-property REDACTED
+    /// value). Re-typing the same secret is not a sentinel and is not listed.
+    /// </summary>
+    public static IReadOnlyList<string> GetPreservedSecretNames(string? existingJson, string? incomingJson)
+    {
+        var stored = CollectSensitiveSecrets(existingJson);
+        if (stored.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        if (string.IsNullOrWhiteSpace(incomingJson) || incomingJson == RedactedValue)
+        {
+            return stored.Select(secret => secret.Label).Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        try
+        {
+            using var incomingDoc = JsonDocument.Parse(incomingJson);
+            if (incomingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return Array.Empty<string>();
+            }
+
+            using var existingDoc = JsonDocument.Parse(existingJson!);
+            if (existingDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new List<string>();
+            foreach (var prop in incomingDoc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String
+                    || !IsUnchangedSecretValue(prop.Name, prop.Value.GetString(), preserveEmptySensitiveSecrets: false)
+                    || !existingDoc.RootElement.TryGetProperty(prop.Name, out var existingValue))
+                {
+                    continue;
+                }
+
+                CollectPreservedSecretNamesFromRestored(prop.Name, existingValue, names);
+            }
+
+            return names.Distinct(StringComparer.Ordinal).ToArray();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// Walk the JSON value the merger copies back for a REDACTED property.
+    /// Sensitivity on <paramref name="propertyName"/> is inherited by nested
+    /// objects and arrays, including string array items.
+    /// </summary>
+    private static void CollectPreservedSecretNamesFromRestored(
+        string propertyName,
+        JsonElement restored,
+        List<string> names)
+    {
+        var nested = new List<(string Label, string Value)>();
+        CollectSensitiveSecrets(
+            restored,
+            nested,
+            inheritSensitive: IsSensitiveKey(propertyName),
+            inheritKey: propertyName);
+        foreach (var secret in nested)
+        {
+            names.Add(secret.Label);
+        }
+    }
+
+    private static List<(string Label, string Value)> CollectSensitiveSecrets(string? json)
+    {
+        var results = new List<(string Label, string Value)>();
+        if (string.IsNullOrWhiteSpace(json) || json == RedactedValue)
+        {
+            return results;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            CollectSensitiveSecrets(doc.RootElement, results, inheritSensitive: false, inheritKey: null);
+        }
+        catch (JsonException)
+        {
+            // Non-JSON blobs are not treated as structured secrets.
+        }
+
+        return results;
+    }
+
+    private static void CollectSensitiveSecrets(
+        JsonElement element,
+        List<(string Label, string Value)> results,
+        bool inheritSensitive,
+        string? inheritKey)
+    {
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            TryAddSensitiveString(inheritKey, element.GetString(), inheritSensitive, results);
+            return;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                var childSensitive = inheritSensitive || IsSensitiveKey(prop.Name);
+                var childKey = IsSensitiveKey(prop.Name) ? prop.Name : inheritKey ?? prop.Name;
+                if (prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    TryAddSensitiveString(childKey, prop.Value.GetString(), childSensitive, results);
+                }
+                else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                {
+                    CollectSensitiveSecrets(prop.Value, results, childSensitive, childKey);
+                }
+            }
+
+            return;
+        }
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                CollectSensitiveSecrets(item, results, inheritSensitive, inheritKey);
+            }
+        }
+    }
+
+    private static void TryAddSensitiveString(
+        string? key,
+        string? value,
+        bool sensitive,
+        List<(string Label, string Value)> results)
+    {
+        if (!sensitive
+            || string.IsNullOrWhiteSpace(key)
+            || string.IsNullOrWhiteSpace(value)
+            || IsRedactedSentinel(value))
+        {
+            return;
+        }
+
+        results.Add((SecretLabel(key), value));
+    }
+
+    private static string SecretLabel(string key)
+    {
+        var k = key.Trim().ToLowerInvariant();
+        if (k.Contains("mam", StringComparison.Ordinal)) return "mam_id";
+        if (k.Contains("cookie", StringComparison.Ordinal)) return "cookie";
+        if (k.Contains("token", StringComparison.Ordinal)) return "token";
+        if (k.Contains("password", StringComparison.Ordinal)) return "password";
+        if (k.Contains("apikey", StringComparison.Ordinal) || k.Contains("api_key", StringComparison.Ordinal))
+            return "API key";
+        if (k.Contains("authorization", StringComparison.Ordinal)) return "authorization";
+        if (k.Contains("secret", StringComparison.Ordinal)) return "secret";
+        return key;
+    }
+
     public static object ToDownloadClientSummaryResponse(DownloadClientConfiguration config)
     {
         return new

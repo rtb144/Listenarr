@@ -305,7 +305,29 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
     }
 
     [Fact]
-    public async Task Update_WhenApiKeyIsRedacted_PreservesStoredKey()
+    public async Task Update_WhenApiKeyIsEmptyAndUrlChanges_ClearsStoredKeyAndSavesUrl()
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://indexer.example.test/new")
+                .WithApiKey(string.Empty)
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal(string.Empty, updated!.ApiKey);
+        Assert.Equal("https://indexer.example.test/new", updated.Url);
+    }
+
+    [Fact]
+    public async Task Update_WhenApiKeyIsRedactedAndUrlUnchanged_PreservesStoredKey()
     {
         var stored = await SaveNewznabAsync();
         var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
@@ -316,7 +338,7 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
                 .WithName("renamed")
                 .WithType("Usenet")
                 .WithImplementation("Newznab")
-                .WithUrl("https://indexer.example.test/updated")
+                .WithUrl(IndexerUrl + "/")
                 .WithApiKey(ApiResponseRedactor.RedactedValue)
                 .Build());
 
@@ -324,6 +346,87 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
         var updated = await _indexerRepository.GetByIdAsync(stored.Id);
         Assert.Equal(StoredApiKey, updated!.ApiKey);
         Assert.Equal("renamed", updated.Name);
+        Assert.Equal(IndexerUrl + "/", updated.Url);
+    }
+
+    [Theory]
+    [InlineData("https://attacker.example.test", "Newznab")]
+    [InlineData("http://indexer.example.test", "Newznab")]
+    [InlineData("https://indexer.example.test:8443", "Newznab")]
+    [InlineData("https://indexer.example.test/Trusted", "Newznab")]
+    [InlineData("https://indexer.example.test", "Torznab")]
+    public async Task Update_WhenApiKeyIsRedactedAndDestinationChanges_RejectsWithoutPersisting(
+        string newUrl,
+        string implementation)
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("renamed")
+                .WithType("Usenet")
+                .WithImplementation(implementation)
+                .WithUrl(newUrl)
+                .WithApiKey(ApiResponseRedactor.RedactedValue)
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the API key", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(StoredApiKey, body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal(IndexerUrl, reloaded!.Url);
+        Assert.Equal(StoredApiKey, reloaded.ApiKey);
+        Assert.Equal("stored", reloaded.Name);
+        Assert.Equal("Newznab", reloaded.Implementation);
+    }
+
+    [Fact]
+    public async Task Update_WhenApiKeyIsRedactedAndPathCaseChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveNewznabAsync("https://indexer.example.test/Trusted");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://indexer.example.test/trusted")
+                .WithApiKey(ApiResponseRedactor.RedactedValue)
+                .Build());
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://indexer.example.test/Trusted", reloaded!.Url);
+        Assert.Equal(StoredApiKey, reloaded.ApiKey);
+    }
+
+    [Fact]
+    public async Task Update_WhenNewApiKeyAndUrlChange_SavesNewKey()
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://indexer.example.test/new")
+                .WithApiKey("typed-new-key")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("typed-new-key", updated!.ApiKey);
+        Assert.Equal("https://indexer.example.test/new", updated.Url);
+        Assert.DoesNotContain(StoredApiKey, updated.ApiKey, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -350,6 +453,453 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
     }
 
     [Fact]
+    public async Task Update_WhenMamIdIsRedactedAndDestinationChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"mam_id":"REDACTED","mam_options":{"filter":"VIP"}}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the mam_id", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(StoredMamId, body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("\"mam_id\":\"stored-mam-id\"", reloaded.AdditionalSettings);
+        Assert.Contains("\"filter\":\"Freeleech\"", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenMamIdIsRedactedAndPathCaseChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync(
+            """{"mam_id":"stored-mam-id"}""",
+            "https://www.myanonamouse.net/Trusted");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/trusted")
+                .WithAdditionalSettingsJson("""{"mam_id":"REDACTED"}""")
+                .Build());
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/Trusted", reloaded!.Url);
+        Assert.Contains("\"mam_id\":\"stored-mam-id\"", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenNewMamIdAndUrlChange_SavesNewMamId()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithAdditionalSettingsJson("""{"mam_id":"typed-new-mam"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains("\"mam_id\":\"typed-new-mam\"", updated.AdditionalSettings);
+        Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
+    }
+
+    [Theory]
+    [InlineData("mam_id", "stored-mam-id")]
+    [InlineData("cookie", "stored-cookie")]
+    [InlineData("token", "stored-token")]
+    public async Task Update_WhenSecretIsRetypedSameAndUrlChanges_Saves(
+        string field,
+        string value)
+    {
+        var stored = await SaveMamAsync($$"""{"{{field}}":"{{value}}"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithAdditionalSettingsJson($$"""{"{{field}}":"{{value}}"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains($"\"{field}\":\"{value}\"", updated.AdditionalSettings);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("REDACTED")]
+    public async Task Update_WhenAdditionalSettingsOmittedAndUrlUnchanged_PreservesStoredMamId(
+        string? additionalSettings)
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+        var incoming = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://www.myanonamouse.net")
+            .Build();
+        incoming.AdditionalSettings = additionalSettings;
+
+        var result = await controller.Update(stored.Id, incoming);
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Contains("\"mam_id\":\"stored-mam-id\"", updated!.AdditionalSettings);
+        Assert.Equal("https://www.myanonamouse.net", updated.Url);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("REDACTED")]
+    public async Task Update_WhenAdditionalSettingsOmittedAndUrlChanges_RejectsWithoutPersisting(
+        string? additionalSettings)
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+        var incoming = new IndexerBuilder()
+            .WithName("mam")
+            .WithType("Torrent")
+            .WithImplementation("MyAnonamouse")
+            .WithUrl("https://attacker.example.test")
+            .Build();
+        incoming.AdditionalSettings = additionalSettings;
+
+        var result = await controller.Update(stored.Id, incoming);
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(StoredMamId, body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("\"mam_id\":\"stored-mam-id\"", reloaded.AdditionalSettings);
+        Assert.Contains("\"filter\":\"Freeleech\"", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenNestedObjectIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"outer":{"token":"stored-token"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"outer":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the token", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-token", body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("stored-token", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenNestedArrayIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"items":[{"token":"stored-token"}]}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"items":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the token", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-token", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Update_WhenNestedCaseVariantCookieIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"outer":{"Cookie":"stored-cookie"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"outer":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the cookie", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-cookie", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Update_WhenSensitiveNamedObjectIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"cookies":{"session":"abc123"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"cookies":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the cookie", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc123", body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("abc123", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenSensitiveNamedObjectIsRedactedAndUrlUnchanged_PreservesStoredSecret()
+    {
+        var stored = await SaveMamAsync("""{"cookies":{"session":"abc123"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net")
+                .WithAdditionalSettingsJson("""{"cookies":"REDACTED"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", updated!.Url);
+        Assert.Contains("abc123", updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenSensitiveNamedArrayIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"tokens":["a","b"]}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"tokens":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the token", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"a\"", body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("\"tokens\":[\"a\",\"b\"]", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenSensitiveNamedArrayIsRedactedAndUrlUnchanged_PreservesStoredSecret()
+    {
+        var stored = await SaveMamAsync("""{"tokens":["a","b"]}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net")
+                .WithAdditionalSettingsJson("""{"tokens":"REDACTED"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", updated!.Url);
+        Assert.Contains("\"tokens\":[\"a\",\"b\"]", updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenNonSecretNestedObjectIsRedactedAndUrlChanges_Saves()
+    {
+        var stored = await SaveMamAsync("""{"outer":{"filter":"VIP"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithAdditionalSettingsJson("""{"outer":"REDACTED"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains("\"filter\":\"VIP\"", updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenCookieIsRedactedAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveMamAsync("""{"cookie":"stored-cookie"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"cookie":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the cookie", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-cookie", body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net", reloaded!.Url);
+        Assert.Contains("\"cookie\":\"stored-cookie\"", reloaded.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenStoredApiKeyEmptyAndRedactedApiKeyAndUrlChanges_DoesNotRejectForApiKey()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id"}""");
+        Assert.True(string.IsNullOrEmpty(stored.ApiKey));
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithApiKey(ApiResponseRedactor.RedactedValue)
+                .WithAdditionalSettingsJson("""{"mam_id":"typed-new-mam"}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Contains("\"mam_id\":\"typed-new-mam\"", updated.AdditionalSettings);
+        Assert.True(string.IsNullOrEmpty(updated.ApiKey));
+        Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenWhitespaceApiKeyAndUrlChanges_RejectsWithoutPersisting()
+    {
+        var stored = await SaveNewznabAsync();
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("stored")
+                .WithType("Usenet")
+                .WithImplementation("Newznab")
+                .WithUrl("https://attacker.example.test")
+                .WithApiKey("   ")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the API key", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(StoredApiKey, body, StringComparison.Ordinal);
+
+        var reloaded = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal(IndexerUrl, reloaded!.Url);
+        Assert.Equal(StoredApiKey, reloaded.ApiKey);
+    }
+
+    [Fact]
+    public async Task Update_WhenTokenIsRedactedAndUrlChanges_MessageNamesToken()
+    {
+        var stored = await SaveMamAsync("""{"token":"stored-token"}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://attacker.example.test")
+                .WithAdditionalSettingsJson("""{"token":"REDACTED"}""")
+                .Build());
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var body = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
+        Assert.Contains("Re-enter the token", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("mam_id", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("stored-token", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Update_WhenMamIdIsEmpty_ClearsStoredMamId()
     {
         var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
@@ -368,6 +918,29 @@ public sealed class IndexersControllerRedactedSecretTests : BaseTests
         Assert.IsType<OkObjectResult>(result);
         var updated = await _indexerRepository.GetByIdAsync(stored.Id);
         Assert.Equal("""{"mam_id":"","mam_options":{"filter":"VIP"}}""", updated!.AdditionalSettings);
+        Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
+    }
+
+    [Fact]
+    public async Task Update_WhenMamIdIsEmptyAndUrlChanges_ClearsStoredMamIdAndSavesUrl()
+    {
+        var stored = await SaveMamAsync("""{"mam_id":"stored-mam-id","mam_options":{"filter":"Freeleech"}}""");
+        var controller = MockUtils.CreateIndexersController(_provider, new IndexerHttpApiMock());
+
+        var result = await controller.Update(
+            stored.Id,
+            new IndexerBuilder()
+                .WithName("mam")
+                .WithType("Torrent")
+                .WithImplementation("MyAnonamouse")
+                .WithUrl("https://www.myanonamouse.net/new")
+                .WithAdditionalSettingsJson("""{"mam_id":"","mam_options":{"filter":"VIP"}}""")
+                .Build());
+
+        Assert.IsType<OkObjectResult>(result);
+        var updated = await _indexerRepository.GetByIdAsync(stored.Id);
+        Assert.Equal("https://www.myanonamouse.net/new", updated!.Url);
+        Assert.Equal("""{"mam_id":"","mam_options":{"filter":"VIP"}}""", updated.AdditionalSettings);
         Assert.DoesNotContain(StoredMamId, updated.AdditionalSettings);
     }
 

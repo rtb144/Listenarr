@@ -82,6 +82,10 @@
                 :placeholder="'https://indexer.example.com'"
               />
             </FormRow>
+            <p v-if="secretReentryRequired" class="info-text" data-testid="secret-reentry-hint">
+              The URL or implementation changed. Re-enter the API key or mam_id; the stored secret
+              will not be sent to the new endpoint.
+            </p>
 
             <!-- MyAnonamouse Authentication & Options -->
             <div v-if="formData.implementation === 'MyAnonamouse'" class="form-section">
@@ -290,7 +294,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Modal, ModalHeader, ModalFooter, ModalBody, ModalForm } from '@/components/feedback'
 import PasswordInput from '@/components/form/PasswordInput.vue'
 import Checkbox from '@/components/form/Checkbox.vue'
@@ -322,6 +326,8 @@ const toast = useToast()
 
 const saving = ref(false)
 const testing = ref(false)
+const watcherClearedApiKey = ref(false)
+const watcherClearedMamId = ref(false)
 
 // MyAnonamouse authentication field
 const mamId = ref('')
@@ -396,6 +402,8 @@ const buildIndexerPayload = (): IndexerPayload => {
 watch(
   () => props.editingIndexer,
   (newIndexer) => {
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
     if (newIndexer) {
       formData.value = {
         name: newIndexer.name,
@@ -504,6 +512,82 @@ const closeModal = () => {
 const isUnchangedSecret = (value?: string | null) =>
   !value || value.trim() === '' || value === 'REDACTED'
 
+const parseApiErrorMessage = (error: unknown, fallback: string) => {
+  const err = error as { body?: unknown }
+  const raw = err?.body
+  if (raw == null || raw === '') {
+    return fallback
+  }
+
+  let parsed: unknown
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return fallback
+    }
+  } else {
+    parsed = raw
+  }
+
+  if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return fallback
+  }
+
+  const record = parsed as {
+    message?: unknown
+    error?: unknown
+    title?: unknown
+    errors?: unknown
+  }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    return record.message
+  }
+  if (typeof record.error === 'string' && record.error.trim()) {
+    return record.error
+  }
+
+  const problemErrors = formatProblemDetailsErrors(record.errors)
+  const title = typeof record.title === 'string' ? record.title.trim() : ''
+  if (title && problemErrors) {
+    return `${title}: ${problemErrors}`
+  }
+  if (title) {
+    return title
+  }
+  if (problemErrors) {
+    return problemErrors
+  }
+  return fallback
+}
+
+const formatProblemDetailsErrors = (errors: unknown): string => {
+  if (errors == null) return ''
+  if (typeof errors === 'string' && errors.trim()) return errors.trim()
+  if (Array.isArray(errors)) {
+    return errors
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .join('; ')
+  }
+  if (typeof errors !== 'object') return ''
+
+  const parts: string[] = []
+  for (const value of Object.values(errors as Record<string, unknown>)) {
+    if (typeof value === 'string' && value.trim()) {
+      parts.push(value.trim())
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string' && item.trim()) {
+          parts.push(item.trim())
+        }
+      }
+    }
+  }
+  return parts.join('; ')
+}
+
+// Matches IndexerUrlNormalizer.AreEquivalentEndpoints: scheme/host ignore-case,
+// path case-sensitive, trailing slashes ignored.
 const endpointsMatch = (left?: string | null, right?: string | null) => {
   const parse = (value?: string | null) => {
     const raw = (value ?? '').trim()
@@ -527,6 +611,77 @@ const endpointsMatch = (left?: string | null, right?: string | null) => {
   )
 }
 
+// Same rule as IndexerDraftSecretMerger.MatchesStoredIndexer.
+const matchesStoredIndexer = (url?: string | null, implementation?: string | null) => {
+  const editing = props.editingIndexer
+  if (!editing) return false
+  return (
+    endpointsMatch(url, editing.url) &&
+    (implementation ?? '').trim().toLowerCase() === (editing.implementation ?? '').trim().toLowerCase()
+  )
+}
+
+const secretReentryRequired = computed(() => {
+  if (!props.editingIndexer) return false
+  return !matchesStoredIndexer(formData.value.url, formData.value.implementation)
+})
+
+watch(
+  () => props.visible,
+  () => {
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
+  },
+)
+
+watch(
+  () => [formData.value.url, formData.value.implementation] as const,
+  () => {
+    if (!props.editingIndexer) {
+      watcherClearedApiKey.value = false
+      watcherClearedMamId.value = false
+      return
+    }
+    if (secretReentryRequired.value) {
+      if (formData.value.apiKey === 'REDACTED') {
+        formData.value.apiKey = ''
+        watcherClearedApiKey.value = true
+      }
+      if (mamId.value === 'REDACTED') {
+        mamId.value = ''
+        watcherClearedMamId.value = true
+      }
+      return
+    }
+    if (watcherClearedApiKey.value && formData.value.apiKey === '') {
+      formData.value.apiKey = 'REDACTED'
+    }
+    if (watcherClearedMamId.value && mamId.value === '') {
+      mamId.value = 'REDACTED'
+    }
+    watcherClearedApiKey.value = false
+    watcherClearedMamId.value = false
+  },
+)
+
+watch(
+  () => formData.value.apiKey,
+  (value) => {
+    if (watcherClearedApiKey.value && value !== '') {
+      watcherClearedApiKey.value = false
+    }
+  },
+)
+
+watch(
+  () => mamId.value,
+  (value) => {
+    if (watcherClearedMamId.value && value !== '') {
+      watcherClearedMamId.value = false
+    }
+  },
+)
+
 const testConnection = async () => {
   testing.value = true
   try {
@@ -537,11 +692,7 @@ const testConnection = async () => {
       payload.apiKey = ''
     }
     const editing = props.editingIndexer
-    const sameEndpoint =
-      !!editing &&
-      endpointsMatch(payload.url, editing.url) &&
-      (payload.implementation || '').trim().toLowerCase() ===
-        (editing.implementation || '').trim().toLowerCase()
+    const sameEndpoint = matchesStoredIndexer(payload.url, payload.implementation)
     const needsStoredApiKey =
       isUnchangedSecret(formData.value.apiKey) &&
       payload.implementation !== 'MyAnonamouse' &&
@@ -559,31 +710,7 @@ const testConnection = async () => {
     }
   } catch (error: unknown) {
     console.error('Failed to test indexer:', error)
-
-    // Try to parse error response body for detailed message
-    let errorMessage = 'Failed to test indexer connection'
-    const err = error as { body?: unknown; message?: string }
-    if (err?.body) {
-      try {
-        const errorData =
-          typeof err.body === 'string'
-            ? JSON.parse(err.body)
-            : (err.body as Record<string, unknown>)
-        errorMessage =
-          (errorData as { message?: string; error?: string }).message ||
-          (errorData as { message?: string; error?: string }).error ||
-          errorMessage
-      } catch {
-        // If body isn't JSON, use it as-is if it's a string
-        if (typeof err.body === 'string' && err.body.length > 0) {
-          errorMessage = err.body
-        }
-      }
-    } else if (err?.message) {
-      errorMessage = err.message
-    }
-
-    toast.error('Test failed', errorMessage)
+    toast.error('Test failed', parseApiErrorMessage(error, 'Failed to test indexer connection'))
   } finally {
     testing.value = false
   }
@@ -608,13 +735,13 @@ const handleSubmit = async () => {
     closeModal()
   } catch (error) {
     console.error('Failed to save indexer:', error)
-    toast.error('Save failed', 'Failed to save indexer')
+    toast.error('Save failed', parseApiErrorMessage(error, 'Failed to save indexer'))
   } finally {
     saving.value = false
   }
 }
 
-defineExpose({ testConnection })
+defineExpose({ testConnection, handleSubmit, parseApiErrorMessage })
 </script>
 
 <style scoped>
